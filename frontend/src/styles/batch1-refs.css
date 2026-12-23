@@ -1,0 +1,1160 @@
+/* ==========================================================================
+   PaperLens Batch 1 — Inline Reference Links, Preview Popover, Pinned Dock
+   & View A Quick References Drawer (Precision Studio Warm Desk Theme)
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. Inline Reference Tokens inside SentenceUnit (ZERO box-model change!)
+      Strictly preserves 1:1 English/Chinese dual-layer grid height alignment.
+   -------------------------------------------------------------------------- */
+.inline-ref-token {
+  cursor: pointer;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease,
+    text-decoration-color 0.14s ease;
+}
+
+.inline-ref-figure {
+  color: var(--teal-primary);
+  text-decoration-color: rgba(15, 118, 110, 0.55);
+}
+
+.inline-ref-table {
+  color: #0369a1;
+  text-decoration-color: rgba(3, 105, 161, 0.52);
+}
+
+.inline-ref-equation {
+  color: var(--indigo-accent);
+  text-decoration-color: rgba(67, 56, 202, 0.5);
+}
+
+.inline-ref-citation {
+  color: var(--amber-hover);
+  text-decoration-color: rgba(180, 83, 9, 0.5);
+}
+
+.inline-ref-figure:hover {
+  background-color: rgba(15, 118, 110, 0.1);
+  text-decoration-style: solid;
+  text-decoration-color: var(--teal-primary);
+}
+
+.inline-ref-table:hover {
+  background-color: rgba(3, 105, 161, 0.1);
+  text-decoration-style: solid;
+  text-decoration-color: #0369a1;
+}
+
+.inline-ref-equation:hover {
+  background-color: rgba(67, 56, 202, 0.1);
+  text-decoration-style: solid;
+  text-decoration-color: var(--indigo-accent);
+}
+
+.inline-ref-citation:hover {
+  background-color: rgba(217, 119, 6, 0.12);
+  text-decoration-style: solid;
+  text-decoration-color: var(--amber-hover);
+}
+
+.inline-ref-token:focus-visible {
+  outline: 1.5px solid var(--teal-primary);
+  outline-offset: 1px;
+}
+
+/* Keep spotlight / scratch / gloss interactions calm and distraction-free */
+.reading-mode-spotlight .inline-ref-token,
+.reading-mode-scratch .inline-ref-token {
+  cursor: inherit;
+  background-color: transparent !important;
+  text-decoration-style: dotted !important;
+}
+
+.reading-mode-gloss .inline-ref-token {
+  cursor: crosshair;
+}
+
+/* Locate pulse for View A PDF block jump and View B sentence/block jump */
+.is-locate-pulse,
+.pdf-block-locate-pulse {
+  animation: batch1LocatePulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+.pdf-block-hitbox.pdf-block-locate-pulse,
+.pdf-block-hitbox.is-locate-pulse {
+  border-radius: 6px;
+  outline: 2px solid rgba(217, 119, 6, 0.85);
+  outline-offset: 2px;
+  animation: pdfHitboxLocatePulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
+
+@keyframes batch1LocatePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.56);
+    background-color: rgba(254, 243, 199, 0.72);
+    border-radius: 8px;
+  }
+  28% {
+    box-shadow: 0 0 0 5px rgba(15, 118, 110, 0.24);
+    background-color: rgba(204, 251, 241, 0.42);
+    border-radius: 8px;
+  }
+  60% {
+    box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.2);
+    background-color: rgba(255, 251, 235, 0.38);
+    border-radius: 8px;
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(15, 118, 110, 0);
+    background-color: transparent;
+  }
+}
+
+@keyframes pdfHitboxLocatePulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.6);
+    background-color: rgba(251, 191, 36, 0.26);
+    outline-color: rgba(217, 119, 6, 0.92);
+  }
+  40% {
+    box-shadow: 0 0 0 7px rgba(15, 118, 110, 0.24);
+    background-color: rgba(20, 184, 166, 0.16);
+    outline-color: rgba(15, 118, 110, 0.8);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(15, 118, 110, 0);
+    background-color: transparent;
+    outline-color: transparent;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   2. Reference Preview Popover (Hover / Click-Locked Floating Card)
+   -------------------------------------------------------------------------- */
+.ref-preview-popover {
+  position: fixed;
+  z-index: 115;
+  width: min(410px, calc(100vw - 24px));
+  max-height: min(74vh, 560px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 254, 250, 0.98);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow:
+    0 18px 42px rgba(15, 23, 42, 0.18),
+    0 4px 12px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: auto;
+  transform: translateY(4px) scale(0.985);
+  transition:
+    opacity 0.14s ease,
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ref-preview-popover.placement-above {
+  transform: translateY(-4px) scale(0.985);
+}
+
+.ref-preview-popover.is-positioned {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.ref-preview-popover.is-locked {
+  border-color: var(--teal-border);
+  box-shadow:
+    0 0 0 2px rgba(15, 118, 110, 0.12),
+    0 20px 46px rgba(15, 23, 42, 0.2);
+}
+
+.ref-preview-popover.ref-kind-citation {
+  width: min(370px, calc(100vw - 24px));
+}
+
+.ref-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  background: linear-gradient(180deg, #faf9f4 0%, #f5f3ec 100%);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.ref-preview-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ref-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ref-kind-badge.kind-figure {
+  color: var(--teal-primary);
+  background: var(--teal-tint);
+  border: 1px solid rgba(15, 118, 110, 0.24);
+}
+
+.ref-kind-badge.kind-table {
+  color: #0369a1;
+  background: #f0f9ff;
+  border: 1px solid rgba(3, 105, 161, 0.24);
+}
+
+.ref-kind-badge.kind-equation {
+  color: var(--indigo-accent);
+  background: var(--indigo-tint);
+  border: 1px solid rgba(67, 56, 202, 0.22);
+}
+
+.ref-kind-badge.kind-citation {
+  color: var(--amber-hover);
+  background: var(--amber-tint);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+}
+
+.ref-preview-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-page-chip {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid var(--border-hairline);
+  border-radius: 5px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+.ref-icon-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+
+.ref-icon-close-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink-primary);
+}
+
+.ref-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 12px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.ref-preview-media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  padding: 6px;
+  cursor: zoom-in;
+  overflow: hidden;
+  min-height: 54px;
+}
+
+.ref-preview-media.is-equation {
+  background: #ffffff;
+  padding: 10px 8px;
+}
+
+.ref-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.ref-media-zoom-hint {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(20, 28, 43, 0.72);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.ref-preview-media:hover .ref-media-zoom-hint,
+.pinned-dock-media:hover .ref-media-zoom-hint {
+  opacity: 1;
+}
+
+.ref-caption-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ref-caption-block.is-only-text {
+  padding: 4px 2px;
+}
+
+.ref-media-fallback-note {
+  font-size: 11px;
+  color: var(--amber-hover);
+  background: var(--amber-tint);
+  border: 1px solid var(--amber-border);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.ref-caption-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 128px;
+  overflow-y: auto;
+}
+
+.ref-caption-text.is-muted {
+  color: var(--ink-faint);
+  font-style: italic;
+}
+
+.ref-equation-text-summary {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  background: #f6f4ed;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 6px 8px;
+  max-height: 88px;
+  overflow-y: auto;
+  word-break: break-word;
+}
+
+.ref-citation-card {
+  background: #faf9f5;
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--amber-primary);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+
+.ref-citation-text {
+  margin: 0;
+  font-family: var(--font-serif-en);
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--ink-body);
+  word-break: break-word;
+}
+
+.ref-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #faf9f5;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ref-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.ref-jump-btn {
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--ink-secondary);
+}
+
+.ref-jump-btn:hover {
+  border-color: var(--teal-primary);
+  color: var(--teal-primary);
+  background: var(--teal-tint);
+}
+
+.ref-pin-btn {
+  border: 1px solid var(--teal-border);
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+}
+
+.ref-pin-btn:hover {
+  background: #d6f3ee;
+  border-color: var(--teal-primary);
+}
+
+.ref-pin-btn.is-pinned {
+  border-color: var(--teal-primary);
+  background: var(--teal-primary);
+  color: #ffffff;
+}
+
+.ref-pin-btn.is-pinned:hover {
+  background: var(--teal-hover);
+}
+
+.ref-remove-btn {
+  border: 1px solid var(--border-hairline);
+  background: #ffffff;
+  color: var(--ink-muted);
+}
+
+.ref-remove-btn:hover {
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+
+/* --------------------------------------------------------------------------
+   3. Pinned Figures / Equations Dock (Collapsible Floating Side Card)
+   -------------------------------------------------------------------------- */
+.pinned-figures-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 105;
+  width: min(370px, calc(100vw - 32px));
+  max-height: min(62vh, 520px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 254, 250, 0.96);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  box-shadow:
+    0 18px 42px rgba(15, 23, 42, 0.16),
+    0 3px 10px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  transition:
+    width 0.18s ease,
+    max-height 0.18s ease;
+}
+
+.pinned-figures-dock.is-minimized {
+  width: auto;
+  max-width: min(340px, calc(100vw - 32px));
+}
+
+.pinned-dock-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  background: linear-gradient(180deg, #faf9f4 0%, #f3f1e8 100%);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pinned-figures-dock.is-minimized .pinned-dock-header {
+  border-bottom: none;
+}
+
+.pinned-dock-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pinned-dock-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+  border: 1px solid rgba(15, 118, 110, 0.2);
+  flex-shrink: 0;
+}
+
+.pinned-dock-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.pinned-dock-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--teal-primary);
+  background: #ffffff;
+  border: 1px solid var(--teal-border);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 17px;
+  flex-shrink: 0;
+}
+
+.pinned-dock-min-label {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinned-dock-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.pinned-dock-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pinned-dock-text-btn:hover {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.pinned-dock-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.pinned-dock-icon-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink-primary);
+}
+
+.pinned-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 10px;
+  overflow-x: auto;
+  background: #faf9f5;
+  border-bottom: 1px solid var(--border-subtle);
+  scrollbar-width: thin;
+}
+
+.pinned-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: #ffffff;
+  color: var(--ink-secondary);
+  transition: all 0.14s ease;
+}
+
+.pinned-dock-tab.is-active {
+  border-color: var(--teal-primary);
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+}
+
+.pinned-dock-tab.kind-table.is-active {
+  border-color: #0369a1;
+  background: #f0f9ff;
+  color: #0369a1;
+}
+
+.pinned-dock-tab.kind-equation.is-active {
+  border-color: var(--indigo-accent);
+  background: var(--indigo-tint);
+  color: var(--indigo-accent);
+}
+
+.pinned-dock-tab.kind-citation.is-active {
+  border-color: var(--amber-primary);
+  background: var(--amber-tint);
+  color: var(--amber-hover);
+}
+
+.pinned-dock-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 5px 0 7px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pinned-dock-tab-label {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pinned-dock-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  margin-right: 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.pinned-dock-tab-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--ink-primary);
+}
+
+.pinned-dock-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.pinned-dock-media {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  padding: 6px;
+  cursor: zoom-in;
+  overflow: hidden;
+  min-height: 60px;
+}
+
+.pinned-dock-media.is-equation {
+  padding: 10px 8px;
+}
+
+.pinned-dock-media img {
+  display: block;
+  max-width: 100%;
+  max-height: 230px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.pinned-dock-caption-wrap {
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.pinned-dock-caption-wrap.is-citation {
+  background: #faf9f5;
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--amber-primary);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+
+.pinned-dock-caption {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.54;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pinned-dock-caption.is-muted {
+  color: var(--ink-faint);
+  font-style: italic;
+}
+
+.pinned-dock-equation-text {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+  background: #f6f4ed;
+  border-radius: 6px;
+  padding: 6px 8px;
+  word-break: break-word;
+}
+
+.pinned-dock-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pinned-dock-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 16px;
+  text-align: center;
+  color: var(--ink-muted);
+}
+
+.pinned-dock-empty p {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.pinned-dock-empty span {
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* --------------------------------------------------------------------------
+   4. Fullscreen Reference Lightbox (Portal above all panels)
+   -------------------------------------------------------------------------- */
+.ref-lightbox-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.ref-lightbox-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: min(1040px, 94vw);
+  max-height: 90vh;
+  width: fit-content;
+  min-width: min(360px, 90vw);
+  background: #faf9f5;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.42);
+  overflow: hidden;
+}
+
+.ref-lightbox-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: #f3f1e8;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.ref-lightbox-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.ref-lightbox-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: #ffffff;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.ref-lightbox-close:hover {
+  background: #f1f5f9;
+  color: var(--ink-primary);
+}
+
+.ref-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: #ffffff;
+  overflow: auto;
+  min-height: 120px;
+}
+
+.ref-lightbox-stage img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.ref-lightbox-caption {
+  margin: 0;
+  padding: 10px 16px;
+  font-size: 12.5px;
+  line-height: 1.56;
+  color: var(--ink-secondary);
+  border-top: 1px solid var(--border-hairline);
+  background: #faf9f5;
+  max-height: 130px;
+  overflow-y: auto;
+}
+
+/* --------------------------------------------------------------------------
+   5. Shared Figure Pin Button (ReflowView figure cards) &
+      View A Quick Figures / Equations / Citations Drawer
+   -------------------------------------------------------------------------- */
+.figure-card-pin-wrap {
+  position: relative;
+}
+
+.figure-pin-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 254, 250, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  transition: all 0.14s ease;
+}
+
+.figure-pin-btn:hover {
+  border-color: var(--teal-primary);
+  color: var(--teal-primary);
+  background: var(--teal-tint);
+}
+
+.figure-pin-btn.is-pinned {
+  border-color: var(--teal-primary);
+  background: var(--teal-primary);
+  color: #ffffff;
+}
+
+.figure-pin-btn.is-pinned:hover {
+  background: var(--teal-hover);
+}
+
+.pdf-refs-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  background: #ffffff;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pdf-refs-trigger-btn:hover,
+.pdf-refs-trigger-btn.is-active {
+  border-color: var(--teal-border);
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+}
+
+.pdf-refs-drawer {
+  position: fixed;
+  top: 128px;
+  right: 16px;
+  z-index: 90;
+  width: min(390px, calc(100vw - 28px));
+  max-height: calc(100vh - 150px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 254, 250, 0.98);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  box-shadow:
+    0 18px 42px rgba(15, 23, 42, 0.18),
+    0 4px 12px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.pdf-refs-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  background: linear-gradient(180deg, #faf9f4 0%, #f3f1e8 100%);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pdf-refs-drawer-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 10px;
+  background: #faf9f5;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pdf-refs-drawer-tab {
+  flex: 1;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.pdf-refs-drawer-tab:hover {
+  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.pdf-refs-drawer-tab.is-active {
+  border-color: var(--teal-border);
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.pdf-refs-drawer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.pdf-refs-drawer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: #ffffff;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pdf-refs-drawer-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+}
+
+.pdf-refs-drawer-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pdf-refs-drawer-thumb {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+  object-fit: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 4px;
+}
+
+.pdf-refs-drawer-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.pdf-refs-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   6. Responsive Tablet / iPad Adaptation (<= 1024px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 1024px) {
+  .pinned-figures-dock {
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 46vh;
+  }
+
+  .pinned-figures-dock.is-minimized {
+    left: auto;
+    right: 12px;
+    width: auto;
+    max-width: calc(100vw - 24px);
+  }
+
+  .pinned-dock-media img {
+    max-height: 165px;
+  }
+
+  .ref-preview-popover {
+    width: min(360px, calc(100vw - 24px));
+    max-height: 62vh;
+  }
+
+  .ref-preview-img {
+    max-height: 190px;
+  }
+
+  .pdf-refs-drawer {
+    position: fixed;
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 58vh;
+  }
+
+  .pdf-refs-drawer-tab {
+    height: 32px;
+  }
+
+  .figure-pin-btn {
+    height: 30px;
+    padding: 0 11px;
+  }
+
+  .ref-action-btn {
+    height: 32px;
+    padding: 0 12px;
+  }
+
+  .pinned-dock-tab-btn {
+    height: 28px;
+  }
+}

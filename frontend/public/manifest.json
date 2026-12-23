@@ -1,0 +1,18 @@
+{
+  "name": "PaperLens 英文论文精读工作台",
+  "short_name": "PaperLens",
+  "description": "面向全学科科研人员的跨端双层渐进式英文学术论文精读与翻译工作台",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf9f5",
+  "theme_color": "#0f766e",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/assets/app-icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

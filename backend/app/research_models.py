@@ -1,0 +1,329 @@
+"""Additional reader contracts. Model usage always requires an explicit request."""
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+PaperId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Coord = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+Area = tuple[Coord, Coord, Coord, Coord]
+ContentKind = Literal["text", "formula", "table"]
+RecognitionMethod = Literal["windows", "vision", "manual"]
+
+
+class StrictRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class LibraryFields(StrictRequest):
+    group_name: str = Field(default="", max_length=50)
+    tags: list[Annotated[str, StringConstraints(max_length=32)]] = Field(default_factory=list, max_length=24)
+    reading_status: Literal["unread", "reading", "read"]
+
+    @field_validator("tags")
+    @classmethod
+    def unique_tags(cls, values: list[str]) -> list[str]:
+        result: dict[str, str] = {}
+        for value in values:
+            if value:
+                result.setdefault(value.casefold(), value)
+        return list(result.values())
+
+
+class WordHit(StrictRequest):
+    term: ShortText
+    zh: str = Field(default="", max_length=300)
+    page_num: int = Field(ge=1)
+    context: str = Field(default="", max_length=480)
+    mode: Literal["scratch", "gloss", "manual"]
+
+
+class VocabularyLog(StrictRequest):
+    hits: list[WordHit] = Field(min_length=1, max_length=500)
+
+
+class VocabularyEdit(StrictRequest):
+    term: ShortText
+    mastered: bool | None = None
+    zh: str | None = Field(default=None, max_length=300)
+
+
+class WordSource(BaseModel):
+    paper_id: str
+    title: str
+    page_num: int
+    context: str
+    count: int
+
+
+class VocabularyItem(BaseModel):
+    term: str
+    zh: str
+    count: int
+    scratch_count: int
+    gloss_count: int
+    mastered: bool
+    last_seen: str
+    sources: list[WordSource]
+
+
+class ModelOptions(StrictRequest):
+    use_server_default: bool = True
+    base_url: str | None = Field(default=None, max_length=1000)
+    api_key: str | None = Field(default=None, max_length=4096, repr=False)
+    model: str | None = Field(default=None, max_length=200)
+
+
+class AskRequest(ModelOptions):
+    mode: Literal["ask", "definition"] = "ask"
+    question: str = Field(min_length=1, max_length=1000)
+    excerpt: str = Field(default="", max_length=4000)
+    page_num: int = Field(ge=1)
+    seq_id: str | None = Field(default=None, max_length=80)
+    use_ai: bool = False
+    image_bbox: Area | None = None
+
+
+class Evidence(BaseModel):
+    seq_id: str
+    page_num: int
+    block_id: str
+    text: str
+    translation: str = ""
+    match: Literal["definition", "mention", "context"] = "context"
+
+
+class Answer(BaseModel):
+    answer: str
+    sources: list[Evidence]
+    model: str | None = None
+
+
+class CompareRequest(ModelOptions):
+    paper_ids: list[PaperId] = Field(min_length=2, max_length=10)
+    use_ai: bool = False
+
+    @field_validator("paper_ids")
+    @classmethod
+    def distinct_papers(cls, ids: list[str]) -> list[str]:
+        if len(set(ids)) != len(ids):
+            raise ValueError("请选择不同的论文。")
+        return ids
+
+
+class CompareCell(BaseModel):
+    text: str
+    source: Evidence | None = None
+
+
+class CompareRow(BaseModel):
+    paper_id: str
+    title: str
+    method: CompareCell
+    metrics: CompareCell
+    limitations: CompareCell
+
+
+class CompareResponse(BaseModel):
+    rows: list[CompareRow]
+    model: str | None = None
+
+
+class PageArea(StrictRequest):
+    page_num: int = Field(ge=1)
+    bbox: Area = (0, 0, 1, 1)
+    kind: ContentKind = "text"
+
+    @model_validator(mode="after")
+    def valid_area(self) -> PageArea:
+        x0, y0, x1, y1 = self.bbox
+        if x1 - x0 < 0.01 or y1 - y0 < 0.01 or (x1 - x0)*(y1-y0) < .0005:
+            raise ValueError("框选区域太小，请放大选区后重试。")
+        return self
+
+
+class RecognizeRequest(PageArea, ModelOptions):
+    method: Literal["windows", "vision"] = "windows"
+    language: Literal["en-US", "zh-Hans-CN"] = "en-US"
+
+
+class SaveSupplement(PageArea):
+    method: RecognitionMethod
+    content: str = Field(min_length=1, max_length=30000)
+
+
+class Supplement(SaveSupplement):
+    block_id: str
+    created_at: str
+
+
+class RecognitionResult(BaseModel):
+    content: str
+    model: str | None = None
+    method: RecognitionMethod
+
+
+HighlightColor = Literal["yellow", "green", "blue", "red"]
+
+
+class HighlightCreate(StrictRequest):
+    page_num: int = Field(ge=1)
+    color: HighlightColor = "yellow"
+    rects: list[Area] = Field(min_length=1, max_length=24)
+    quote_text: str = Field(default="", max_length=3000)
+    note_text: str = Field(default="", max_length=3000)
+    block_id: str | None = Field(default=None, max_length=100)
+
+    @field_validator("rects")
+    @classmethod
+    def valid_rects(cls, values: list[Area]) -> list[Area]:
+        for x0, y0, x1, y1 in values:
+            if x1 - x0 < 0.002 or y1 - y0 < 0.002:
+                raise ValueError("高亮选区过小，请重新框选。")
+        return values
+
+
+class HighlightPatch(StrictRequest):
+    color: HighlightColor | None = None
+    note_text: str | None = Field(default=None, max_length=3000)
+
+
+class HighlightItem(BaseModel):
+    id: str
+    paper_id: str
+    page_num: int
+    block_id: str | None = None
+    color: HighlightColor
+    rects: list[Area]
+    quote_text: str
+    note_text: str
+    created_at: str
+    updated_at: str
+
+
+class SeminarBriefRequest(ModelOptions):
+    use_ai: bool = False
+    include_notes: bool = True
+    include_highlights: bool = True
+    pinned_figure_labels: list[Annotated[str, StringConstraints(max_length=40)]] = Field(
+        default_factory=list, max_length=20
+    )
+    focus_hint: str = Field(default="", max_length=500)
+
+
+class SeminarSection(BaseModel):
+    key: str
+    title: str
+    bullets: list[str]
+
+
+class SeminarBriefResponse(BaseModel):
+    markdown: str
+    sections: list[SeminarSection]
+    used_ai: bool
+    model: str | None = None
+    figure_refs: list[str]
+    external_prompt: str
+    source_stats: dict[str, int]
+
+
+GlobalSearchScope = Literal["all", "papers", "notes", "highlights"]
+GlobalSearchHitSource = Literal["title", "sentence", "translation", "note", "highlight"]
+
+
+class GlobalSearchHit(BaseModel):
+    paper_id: str
+    paper_title: str
+    source: GlobalSearchHitSource
+    page_num: int
+    seq_id: str | None = None
+    block_id: str | None = None
+    highlight_id: str | None = None
+    highlight_color: HighlightColor | None = None
+    snippet: str
+    secondary: str = ""
+
+
+class GlobalSearchResponse(BaseModel):
+    query: str
+    scope: GlobalSearchScope
+    terms: list[str]
+    total: int
+    paper_count: int
+    hits: list[GlobalSearchHit]
+
+
+PaperSymbolCategory = Literal["acronym", "symbol"]
+
+
+class PaperSymbolItem(BaseModel):
+    id: str
+    symbol: str
+    category: PaperSymbolCategory
+    definition_en: str
+    definition_zh: str | None = None
+    first_page: int
+    first_seq_id: str
+    first_block_id: str | None = None
+    evidence_en: str
+    evidence_zh: str | None = None
+    occurrence_count: int = 1
+
+
+class PaperSymbolsResponse(BaseModel):
+    paper_id: str
+    items: list[PaperSymbolItem]
+    acronym_count: int
+    symbol_count: int
+
+
+DigestSectionKey = Literal["problem", "method", "innovation", "metrics", "limitations"]
+
+
+class DigestBullet(BaseModel):
+    text: str
+    page_num: int | None = None
+    seq_id: str | None = None
+    block_id: str | None = None
+    quote: str = ""
+
+
+class DigestSection(BaseModel):
+    key: DigestSectionKey
+    title: str
+    bullets: list[DigestBullet] = Field(default_factory=list)
+
+
+class PaperDigestRequest(ModelOptions):
+    use_ai: bool = False
+    force_refresh: bool = False
+
+
+class PaperDigestResponse(BaseModel):
+    paper_id: str
+    mode: Literal["local", "ai"]
+    model: str = ""
+    cached: bool = False
+    one_liner: str = ""
+    sections: list[DigestSection] = Field(default_factory=list)
+    stats: dict[str, int] = Field(default_factory=dict)
+    updated_at: str = ""
+
+
+class ArchiveExportStats(BaseModel):
+    highlights_count: int = 0
+    symbols_count: int = 0
+    figures_count: int = 0
+    equations_count: int = 0
+    has_digest: bool = False
+    has_notes: bool = False
+
+
+class PaperArchiveExportResponse(BaseModel):
+    paper_id: str
+    filename: str
+    markdown: str
+    stats: ArchiveExportStats
+

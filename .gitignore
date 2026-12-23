@@ -1,0 +1,35 @@
+# Environment & local secrets
+*.env
+.env
+.env.*
+backend/.env
+
+# Python / Backend
+backend/.venv/
+backend/__pycache__/
+backend/.pytest_cache/
+**/__pycache__/
+*.py[cod]
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/public/pdfjs/
+
+# Runtime user data & translation relay exchange
+data/
+workspace_exchange/
+.runtime/
+.work/
+**/.mypy_cache/
+**/.ruff_cache/
+desktop/bin/
+PaperLens.exe
+
+# Keep sanitized env template tracked
+!.env.example
+
+# Release artifacts & internal handoff notes
+PaperLens-*.zip
+HANDOFF.md
+验收说明.md

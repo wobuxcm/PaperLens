@@ -1,0 +1,52 @@
+import type { PaperSummary } from '../types/paper';
+import type { GlobalSearchHit, Jump, ModelConfig, SaveCard, ToolTarget } from './api';
+import { Ask } from './Ask';
+import { Vocabulary } from './Vocabulary';
+import { Compare } from './Compare';
+import { Recognition } from './Recognition';
+import { SeminarBrief } from './SeminarBrief';
+import { GlobalSearch } from './GlobalSearch';
+
+export interface ToolProps {
+  target: ToolTarget;
+  paper: PaperSummary | null;
+  papers: PaperSummary[];
+  page: number;
+  auth: ModelConfig | null;
+  onSettings: () => void;
+  onClose: () => void;
+  jump: Jump;
+  saveCard: SaveCard;
+  onMastered: () => void;
+  flushWords: () => Promise<void>;
+  refreshPaper: () => Promise<void>;
+  pinnedFigureLabels?: string[];
+  highlightCount?: number;
+  hasNotes?: boolean;
+  onAppendToNotes?: (markdown: string) => void;
+  onJumpToGlobalHit?: (hit: GlobalSearchHit) => void;
+}
+
+export type PaperTools = ToolProps & { paper: PaperSummary };
+
+export default function ResearchTools(props: ToolProps) {
+  const { panel } = props.target;
+  if (panel === 'search') return <GlobalSearch {...props}/>;
+  if (panel === 'vocabulary') return <Vocabulary {...props}/>;
+  if (panel === 'compare') return <Compare {...props}/>;
+  if (!props.paper) return null;
+  if (panel === 'ask') return <Ask {...props} paper={props.paper}/>;
+  if (panel === 'seminar') {
+    return (
+      <SeminarBrief
+        {...props}
+        paper={props.paper}
+        pinnedFigureLabels={props.pinnedFigureLabels ?? []}
+        highlightCount={props.highlightCount ?? 0}
+        hasNotes={props.hasNotes ?? false}
+        onAppendToNotes={props.onAppendToNotes ?? (() => {})}
+      />
+    );
+  }
+  return <Recognition {...props} paper={props.paper}/>;
+}
