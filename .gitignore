@@ -5,6 +5,7 @@
 backend/.env
 
 # Python / Backend
+.pytest_cache/
 backend/.venv/
 backend/__pycache__/
 backend/.pytest_cache/
@@ -33,3 +34,4 @@ PaperLens.exe
 PaperLens-*.zip
 HANDOFF.md
 验收说明.md
+PaperLens功能与优势总结.md

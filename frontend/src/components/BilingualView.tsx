@@ -154,8 +154,103 @@ interface PdfSentenceOverlay {
 
 type NoiseKind = 'header_footer' | 'reference';
 
+type ProseParagraphKind =
+  | 'heading'
+  | 'subheading'
+  | 'abstract'
+  | 'caption'
+  | 'continuation'
+  | 'body';
+
+const GENUINE_SECTION_HEADING_RE =
+  /^(?:(?:\d+(?:\.\d+)*\.?\s+\S.{1,110})|(?:[IVXLCDM]+\.\s+[A-Za-z].{1,110})|(?:abstract|introduction|background|methods?|methodology|materials?\s+and\s+methods?|theory|experimental(?:\s+(?:setup|system|results?))?|results?(?:\s+and\s+discussions?)?|discussions?|conclusions?|summary|acknowledg(?:e)?ments?|appendix(?:\s+[A-Z0-9]+)?)|(?:(?:Table|Tab\.|Fig\.|Figure)\s+\d+[\s.:].{0,120}))$/i;
+
+function isDisplayableStandaloneHeading(text: string, isRefsFolded: boolean): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 140) {
+    return false;
+  }
+  if (/^references$/i.test(trimmed)) {
+    return !isRefsFolded;
+  }
+  return GENUINE_SECTION_HEADING_RE.test(trimmed);
+}
+
+function classifyProseParagraphKind(
+  entry: FlowEntry,
+  chunkSentences: SentenceItem[],
+): ProseParagraphKind {
+  if (entry.block.block_type === 'heading') {
+    return 'heading';
+  }
+  const blockSrc = entry.block.source_text.trim();
+  const first = chunkSentences[0];
+  const firstSrc = first?.source_text.trim() ?? '';
+  const firstZh = first?.translated_text?.trim() ?? '';
+
+  if (
+    blockSrc.length <= 120 &&
+    /^(?:\d+(?:\.\d+)+\.?|\d+\.)\s+[A-Za-z\u4e00-\u9fff]/.test(blockSrc) &&
+    !/[.!?。！？]$/.test(blockSrc.replace(/^\d+(?:\.\d+)*\.\s*/, ''))
+  ) {
+    return 'subheading';
+  }
+
+  if (/^(?:摘要|Abstract)\s*[:：]/i.test(firstZh) || /^Abstract\s*[:：]/i.test(firstSrc)) {
+    return 'abstract';
+  }
+
+  if (
+    /^(?:图|表|Fig(?:ure|\.)?|Table|Tab\.)\s*\d+/i.test(firstZh) ||
+    /^(?:Fig(?:ure|\.)?|Table|Tab\.)\s*\d+/i.test(firstSrc) ||
+    /^(?:关键词|Keywords?|Key\s*words?)\s*[:：]/i.test(firstZh) ||
+    /^(?:Keywords?|Key\s*words?)\s*[:：]/i.test(firstSrc) ||
+    (chunkSentences.length === 1 && /@|https?:\/\/|doi\.org|©|Copyright|Received\s+\d/i.test(blockSrc))
+  ) {
+    return 'caption';
+  }
+
+  if (/^[a-z]/.test(firstSrc)) {
+    return 'continuation';
+  }
+
+  const joinedZh = chunkSentences
+    .map((s) => s.translated_text?.trim() || s.source_text.trim())
+    .join('');
+  if (
+    chunkSentences.length === 1 &&
+    joinedZh.length < 48 &&
+    !/[。！？.!?]["'”’)\]]*$/.test(joinedZh)
+  ) {
+    return 'continuation';
+  }
+
+  return 'body';
+}
+
+function getSentenceDisplayText(sentence: SentenceItem): string {
+  return sentence.translated_text?.trim() || sentence.source_text.trim();
+}
+
+function needsSpaceBetweenInlineSentences(prevText: string, nextText: string): boolean {
+  const prev = prevText.trimEnd();
+  const next = nextText.trimStart();
+  if (!prev || !next) {
+    return false;
+  }
+  const lastChar = prev[prev.length - 1] ?? '';
+  if (/[。！？；：，、）】》」』”’—…]/.test(lastChar)) {
+    return false;
+  }
+  if (/[\u4e00-\u9fff]/.test(lastChar) && /^[\u4e00-\u9fff]/.test(next)) {
+    return false;
+  }
+  return true;
+}
+
 type PageRenderChunk =
   | { kind: 'media'; entry: FlowEntry }
+  | { kind: 'heading_plain'; entry: FlowEntry }
   | {
       kind: 'entry';
       entry: FlowEntry;
@@ -224,6 +319,12 @@ function buildPageDisplayPlan(
       continue;
     }
     if (entry.blockSentences.length === 0) {
+      if (
+        entry.block.block_type === 'heading' &&
+        isDisplayableStandaloneHeading(entry.block.source_text, foldNoise && isRefsFolded)
+      ) {
+        chunks.push({ kind: 'heading_plain', entry });
+      }
       continue;
     }
 
@@ -897,10 +998,10 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   const zhPageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const rowPageElsRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const pdfBlockElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const zhBlockElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const zhBlockElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const pdfSeqElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const zhSeqElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
-  const rowBlockElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const zhSeqElsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const rowBlockElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const rowSeqElsRef = useRef<Map<string, HTMLElement>>(new Map());
   const fetchingRectPagesRef = useRef<Set<number>>(new Set());
   const rectPaperIdRef = useRef<string>(paper.id);
@@ -1046,19 +1147,37 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     }
   }, [effectiveLayout, highlightDrawMode]);
 
-  // Press Esc to exit highlight draw mode when no highlight popover is currently open
+  // Press Esc to exit highlight draw mode or clear active sentence selection
   useEffect(() => {
-    if (!highlightDrawMode || selectedHighlight !== null) {
+    if (selectedHighlight !== null || editingSeqId !== null) {
+      return;
+    }
+    if (!highlightDrawMode && activeSeqId === null) {
       return;
     }
     const onEsc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape') {
+        return;
+      }
+      if (
+        document.querySelector(
+          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .quick-note-popover',
+        )
+      ) {
+        return;
+      }
+      if (highlightDrawMode) {
         setHighlightDrawMode(false);
+        return;
+      }
+      if (activeSeqId !== null) {
+        setActiveSeqId(null);
+        setActiveBlockId(null);
       }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [highlightDrawMode, selectedHighlight]);
+  }, [highlightDrawMode, selectedHighlight, editingSeqId, activeSeqId]);
 
   // Clear sentence-rect cache if sentence count changes for the active paper
   useEffect(() => {
@@ -1731,9 +1850,10 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
         return;
       }
       const offset = getElementScrollTopOffset(el, container);
+      const elHeight = el.getBoundingClientRect().height || el.offsetHeight;
       const pad =
         align === 'center'
-          ? Math.max(80, (container.clientHeight - el.offsetHeight) * 0.42)
+          ? Math.max(80, (container.clientHeight - elHeight) * 0.42)
           : Math.min(120, container.clientHeight * 0.18);
       const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
       const targetTop = Math.max(0, Math.min(maxTop, offset - pad));
@@ -1755,9 +1875,48 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     [],
   );
 
+  const clearActiveHighlight = useCallback((): void => {
+    if (pulseTimerRef.current !== null) {
+      window.clearTimeout(pulseTimerRef.current);
+      pulseTimerRef.current = null;
+    }
+    setActiveSeqId(null);
+    setActiveBlockId(null);
+    setPulsingSeqId(null);
+    setPulsingBlockId(null);
+  }, []);
+
+  const handleClearOnBlankClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>): void => {
+      if (activeSeqId === null && activeBlockId === null) {
+        return;
+      }
+      if (window.getSelection()?.toString().trim()) {
+        return;
+      }
+      if (
+        e.target instanceof Element &&
+        e.target.closest(
+          '[data-seq-id], [data-bi-pdf-seq], [data-bi-pdf-block], .bi-zh-standalone-heading, button, input, textarea, select, a, .bi-inline-editor, .bi-gloss-wrap, .bi-prose-action-dock, .pl-hl-rect, .pl-hl-popover, .inline-ref-token',
+        )
+      ) {
+        return;
+      }
+      clearActiveHighlight();
+    },
+    [activeSeqId, activeBlockId, clearActiveHighlight],
+  );
+
   const handleClickPdfBlock = useCallback(
     (blockId: string, pageNum: number): void => {
       const firstSeq = firstSeqIdByBlockId.get(blockId);
+      if (
+        (firstSeq && activeSeqId === firstSeq) ||
+        (!firstSeq && activeBlockId === blockId && activeSeqId === null)
+      ) {
+        clearActiveHighlight();
+        return;
+      }
       if (firstSeq && foldNoise) {
         if (isHeaderFooterSeq(firstSeq) && !expandedNoisePages.has(pageNum)) {
           setExpandedNoisePages((prev) => {
@@ -1783,6 +1942,9 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       scrollContainerToElement(zhScrollRef.current, zhEl, 'smooth');
     },
     [
+      activeSeqId,
+      activeBlockId,
+      clearActiveHighlight,
       firstSeqIdByBlockId,
       foldNoise,
       isHeaderFooterSeq,
@@ -1798,6 +1960,10 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
 
   const handleClickPdfSentence = useCallback(
     (seqId: string, blockId: string, pageNum: number): void => {
+      if (activeSeqId === seqId) {
+        clearActiveHighlight();
+        return;
+      }
       if (foldNoise) {
         if (isHeaderFooterSeq(seqId) && !expandedNoisePages.has(pageNum)) {
           setExpandedNoisePages((prev) => {
@@ -1819,6 +1985,8 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       scrollContainerToElement(zhScrollRef.current, zhEl, 'smooth');
     },
     [
+      activeSeqId,
+      clearActiveHighlight,
       foldNoise,
       isHeaderFooterSeq,
       isReferenceSeq,
@@ -1831,7 +1999,17 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   );
 
   const handleClickZhSentence = useCallback(
-    (seqId: string, blockId: string, pageNum: number): void => {
+    (seqId: string, blockId: string, pageNum: number, clickDetail = 1): void => {
+      if (window.getSelection()?.toString().trim()) {
+        return;
+      }
+      if (clickDetail >= 2) {
+        return;
+      }
+      if (activeSeqId === seqId) {
+        clearActiveHighlight();
+        return;
+      }
       triggerPulseSentence(seqId, blockId);
       reportVisiblePage(pageNum);
       const pdfEl =
@@ -1841,7 +2019,27 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
         null;
       scrollContainerToElement(pdfScrollRef.current, pdfEl, 'smooth');
     },
-    [reportVisiblePage, scrollContainerToElement, triggerPulseSentence],
+    [activeSeqId, clearActiveHighlight, reportVisiblePage, scrollContainerToElement, triggerPulseSentence],
+  );
+
+  const handleClickZhBlock = useCallback(
+    (blockId: string, pageNum: number): void => {
+      if (window.getSelection()?.toString().trim()) {
+        return;
+      }
+      if (activeBlockId === blockId && activeSeqId === null) {
+        clearActiveHighlight();
+        return;
+      }
+      triggerPulseBlock(blockId);
+      reportVisiblePage(pageNum);
+      const pdfEl =
+        pdfBlockElsRef.current.get(blockId) ??
+        pdfPageElsRef.current.get(pageNum) ??
+        null;
+      scrollContainerToElement(pdfScrollRef.current, pdfEl, 'smooth');
+    },
+    [activeBlockId, activeSeqId, clearActiveHighlight, reportVisiblePage, scrollContainerToElement, triggerPulseBlock],
   );
 
   // Restore initial page once per paper
@@ -2689,6 +2887,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
         ref={pdfScrollRef}
         className={`bi-pane-scroll bi-pdf-scroll ${highlightDrawMode ? 'is-hl-draw' : ''}`}
         onScroll={() => handlePaneScroll('pdf')}
+        onClick={handleClearOnBlankClick}
       >
         {isLoadingPdf && (
           <div className="pdf-state-card">
@@ -2784,312 +2983,616 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   );
 
   // Pane B1: Structured Chinese Translation Pane (for pdf_split)
-  const renderChineseStreamPane = (): React.ReactNode => (
-    <div
-      className="bi-pane bi-pane-zh"
-      style={{
-        flexGrow: prefs.swapSides ? prefs.splitRatio : 1 - prefs.splitRatio,
-      }}
-    >
-      <div className="bi-pane-header">
-        <span className="bi-pane-lang-tag zh">ZH · 中文对照译文</span>
-        <div className="bi-pane-header-right">
-          {renderNoiseToggleBtn()}
-          <span className="bi-pane-meta">
-            本页 {currentPageStats.translated}/{currentPageStats.total} 句
-          </span>
-          {renderTranslatePageAction(currentVisiblePage, currentPageMissingCount)}
-        </div>
-      </div>
+  const renderChineseStreamPane = (): React.ReactNode => {
+    const isProseMode = prefs.zhFlowMode === 'prose';
+    const activeDockSentence =
+      isProseMode && activeSeqId && editingSeqId === null
+        ? sentenceBySeqId.get(activeSeqId) ?? null
+        : null;
+    const activeDockConf = activeDockSentence
+      ? formatConfidencePercent(activeDockSentence.alignment_confidence)
+      : null;
+    const isActiveDockGlossOpen = activeDockSentence
+      ? expandedGlossSeqIds.has(activeDockSentence.seq_id)
+      : false;
 
+    return (
       <div
-        ref={zhScrollRef}
-        className="bi-pane-scroll bi-zh-scroll"
-        onScroll={() => handlePaneScroll('zh')}
+        className={`bi-pane bi-pane-zh ${isProseMode ? 'is-prose-mode' : 'is-sentence-mode'}`}
+        style={{
+          flexGrow: prefs.swapSides ? prefs.splitRatio : 1 - prefs.splitRatio,
+        }}
       >
-        <div className="bi-zh-sheet">
-          {pagesData.map(({ pageNum, entries }) => {
-            const pStats = pageSentenceStats.get(pageNum) ?? { total: 0, translated: 0 };
-            const pMissing = Math.max(0, pStats.total - pStats.translated);
-            const isHeaderFolded = foldNoise && !expandedNoisePages.has(pageNum);
-            const isRefsFolded = foldNoise && !referencesExpanded;
-            const { chunks, hfCount, refCount } = buildPageDisplayPlan(
-              entries,
-              pageNum,
-              foldNoise,
-              isHeaderFolded,
-              isRefsFolded,
-              headerFooterSeqIds,
-              referenceSeqIds,
-            );
-            let shownHfCollapseBar = false;
-            let shownRefsCollapseBar = false;
-
-            return (
-              <section
-                key={`bi-zh-page-${pageNum}`}
-                ref={(el) => {
-                  if (el) zhPageElsRef.current.set(pageNum, el as HTMLDivElement);
-                  else zhPageElsRef.current.delete(pageNum);
-                }}
-                className="bi-zh-page-section"
-                data-bi-zh-page={pageNum}
+        <div className="bi-pane-header">
+          <span className="bi-pane-lang-tag zh">ZH · 中文对照译文</span>
+          <div className="bi-pane-header-right">
+            <div className="bi-zh-flow-switch" role="group" aria-label="译文排版方式">
+              <button
+                type="button"
+                className={`bi-zh-flow-btn ${isProseMode ? 'active' : ''}`}
+                aria-pressed={isProseMode}
+                onClick={() => updatePrefs({ zhFlowMode: 'prose' })}
+                title="连贯成文排版（像直接翻译的论文一样阅读，点击任意句可词注/编辑/速记，双击改译文，右键速记）"
               >
-                <div className="bi-page-divider">
-                  <span className="bi-page-divider-label">PAGE {pageNum}</span>
-                  <span className="bi-page-divider-stats">
-                    {renderPageStatsLabel(pStats, hfCount, refCount)}
-                  </span>
-                  {renderTranslatePageAction(pageNum, pMissing)}
-                </div>
+                成文
+              </button>
+              <button
+                type="button"
+                className={`bi-zh-flow-btn ${!isProseMode ? 'active' : ''}`}
+                aria-pressed={!isProseMode}
+                onClick={() => updatePrefs({ zhFlowMode: 'sentence' })}
+                title="逐句卡片模式（显示 S001 句号与每句独立按钮，适合逐句精校）"
+              >
+                逐句
+              </button>
+            </div>
+            {renderNoiseToggleBtn()}
+            <span className="bi-pane-meta">
+              本页 {currentPageStats.translated}/{currentPageStats.total} 句
+            </span>
+            {renderTranslatePageAction(currentVisiblePage, currentPageMissingCount)}
+          </div>
+        </div>
 
-                {chunks.map((chunk) => {
-                  if (chunk.kind === 'media') {
-                    return renderFigureOrEquationCard(chunk.entry, pageNum, false);
-                  }
-                  if (chunk.kind === 'folded_hf') {
-                    return (
-                      <button
-                        key={chunk.key}
-                        type="button"
-                        className="bi-noise-fold-chip"
-                        aria-expanded={false}
-                        onClick={() => togglePageNoiseExpanded(pageNum)}
-                      >
-                        <ChevronRight size={12} />
-                        <span>已折叠 {chunk.count} 条页眉/版权信息 · 展开</span>
-                      </button>
-                    );
-                  }
-                  if (chunk.kind === 'folded_refs') {
-                    return (
-                      <button
-                        key={chunk.key}
-                        type="button"
-                        className="bi-noise-fold-card"
-                        aria-expanded={false}
-                        onClick={() => setReferencesExpanded(true)}
-                      >
-                        <BookOpen size={13} />
-                        <span>
-                          已折叠参考文献区（本页 {chunk.count} 条，翻译默认跳过）· 展开查看
-                        </span>
-                        <ChevronRight size={13} className="bi-noise-fold-caret" />
-                      </button>
-                    );
-                  }
+        <div
+          ref={zhScrollRef}
+          className="bi-pane-scroll bi-zh-scroll"
+          onScroll={() => handlePaneScroll('zh')}
+          onClick={handleClearOnBlankClick}
+        >
+          <div className={`bi-zh-sheet ${isProseMode ? 'is-prose' : 'is-sentence-list'}`}>
+            {pagesData.map(({ pageNum, entries }) => {
+              const pStats = pageSentenceStats.get(pageNum) ?? { total: 0, translated: 0 };
+              const pMissing = Math.max(0, pStats.total - pStats.translated);
+              const isHeaderFolded = foldNoise && !expandedNoisePages.has(pageNum);
+              const isRefsFolded = foldNoise && !referencesExpanded;
+              const { chunks, hfCount, refCount } = buildPageDisplayPlan(
+                entries,
+                pageNum,
+                foldNoise,
+                isHeaderFolded,
+                isRefsFolded,
+                headerFooterSeqIds,
+                referenceSeqIds,
+              );
+              let shownHfCollapseBar = false;
+              let shownRefsCollapseBar = false;
 
-                  const { entry, sentences: chunkSentences, noiseKind, chunkIndex, isFirstChunkForBlock } = chunk;
-                  const blockId = entry.block.id;
-                  const isHeading = entry.block.block_type === 'heading';
-                  const showHfCollapse =
-                    foldNoise &&
-                    noiseKind === 'header_footer' &&
-                    !shownHfCollapseBar &&
-                    hfCount > 0;
-                  if (showHfCollapse) {
-                    shownHfCollapseBar = true;
-                  }
-                  const showRefsCollapse =
-                    foldNoise &&
-                    noiseKind === 'reference' &&
-                    !shownRefsCollapseBar &&
-                    refCount > 0;
-                  if (showRefsCollapse) {
-                    shownRefsCollapseBar = true;
-                  }
+              return (
+                <section
+                  key={`bi-zh-page-${pageNum}`}
+                  ref={(el) => {
+                    if (el) zhPageElsRef.current.set(pageNum, el as HTMLDivElement);
+                    else zhPageElsRef.current.delete(pageNum);
+                  }}
+                  className="bi-zh-page-section"
+                  data-bi-zh-page={pageNum}
+                >
+                  <div className="bi-page-divider">
+                    <span className="bi-page-divider-label">PAGE {pageNum}</span>
+                    <span className="bi-page-divider-stats">
+                      {renderPageStatsLabel(pStats, hfCount, refCount)}
+                    </span>
+                    {renderTranslatePageAction(pageNum, pMissing)}
+                  </div>
 
-                  return (
-                    <React.Fragment key={`bi-zh-blk-${blockId}-${chunkIndex}`}>
-                      {showHfCollapse && (
+                  {chunks.map((chunk) => {
+                    if (chunk.kind === 'media') {
+                      return renderFigureOrEquationCard(chunk.entry, pageNum, false);
+                    }
+                    if (chunk.kind === 'heading_plain') {
+                      const hBlock = chunk.entry.block;
+                      const isHovered = hoveredBlockId === hBlock.id;
+                      const isActive = activeBlockId === hBlock.id;
+                      const isPulsing = pulsingBlockId === hBlock.id;
+                      return (
+                        <h3
+                          key={`bi-zh-hdg-${hBlock.id}`}
+                          ref={(el) => {
+                            if (el) zhBlockElsRef.current.set(hBlock.id, el);
+                            else zhBlockElsRef.current.delete(hBlock.id);
+                          }}
+                          className={[
+                            'bi-zh-standalone-heading',
+                            isHovered ? 'is-cross-hover' : '',
+                            isActive ? 'is-cross-active' : '',
+                            isPulsing ? 'is-locate-pulse' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          data-bi-zh-block={hBlock.id}
+                          onMouseEnter={() => setHoveredBlockId(hBlock.id)}
+                          onMouseLeave={() => setHoveredBlockId(null)}
+                          onClick={() => handleClickZhBlock(hBlock.id, pageNum)}
+                        >
+                          {hBlock.source_text.trim()}
+                        </h3>
+                      );
+                    }
+                    if (chunk.kind === 'folded_hf') {
+                      return (
                         <button
+                          key={chunk.key}
                           type="button"
-                          className="bi-noise-fold-chip is-expanded"
-                          aria-expanded={true}
+                          className="bi-noise-fold-chip"
+                          aria-expanded={false}
                           onClick={() => togglePageNoiseExpanded(pageNum)}
                         >
-                          <ChevronDown size={12} />
-                          <span>已展开 {hfCount} 条页眉/版权信息 · 收起</span>
+                          <ChevronRight size={12} />
+                          <span>已折叠 {chunk.count} 条页眉/版权信息 · 展开</span>
                         </button>
-                      )}
-                      {showRefsCollapse && (
+                      );
+                    }
+                    if (chunk.kind === 'folded_refs') {
+                      return (
                         <button
+                          key={chunk.key}
                           type="button"
-                          className="bi-noise-fold-card is-expanded"
-                          aria-expanded={true}
-                          onClick={() => setReferencesExpanded(false)}
+                          className="bi-noise-fold-card"
+                          aria-expanded={false}
+                          onClick={() => setReferencesExpanded(true)}
                         >
                           <BookOpen size={13} />
-                          <span>已展开参考文献区（本页 {refCount} 条）· 收起</span>
-                          <ChevronDown size={13} className="bi-noise-fold-caret" />
+                          <span>
+                            已折叠参考文献区（本页 {chunk.count} 条，翻译默认跳过）· 展开查看
+                          </span>
+                          <ChevronRight size={13} className="bi-noise-fold-caret" />
                         </button>
-                      )}
-                      <div
-                        ref={
-                          isFirstChunkForBlock
-                            ? (el) => {
-                                if (el) zhBlockElsRef.current.set(blockId, el);
-                                else zhBlockElsRef.current.delete(blockId);
-                              }
-                            : undefined
-                        }
-                        className={[
-                          'bi-zh-block',
-                          isHeading ? 'is-heading' : '',
-                          noiseKind ? 'is-noise-expanded' : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' ')}
-                        data-bi-zh-block={blockId}
-                      >
-                        <div className="bi-zh-block-sentences">
-                          {chunkSentences.map((sentence) => {
-                          const hasZh = Boolean(sentence.translated_text?.trim());
-                          const isEditing = editingSeqId === sentence.seq_id;
-                          const isGlossOpen = expandedGlossSeqIds.has(sentence.seq_id);
-                          const isSentenceHovered = hoveredSeqId === sentence.seq_id;
-                          const isSentenceActive = activeSeqId === sentence.seq_id;
-                          const isSentencePulsing = pulsingSeqId === sentence.seq_id;
-                          const conf = formatConfidencePercent(sentence.alignment_confidence);
+                      );
+                    }
 
-                          if (isEditing) {
-                            return (
-                              <React.Fragment key={sentence.seq_id}>
-                                {renderInlineEditor(sentence)}
-                              </React.Fragment>
-                            );
-                          }
+                    const {
+                      entry,
+                      sentences: chunkSentences,
+                      noiseKind,
+                      chunkIndex,
+                      isFirstChunkForBlock,
+                    } = chunk;
+                    const blockId = entry.block.id;
+                    const isHeading = entry.block.block_type === 'heading';
+                    const showHfCollapse =
+                      foldNoise &&
+                      noiseKind === 'header_footer' &&
+                      !shownHfCollapseBar &&
+                      hfCount > 0;
+                    if (showHfCollapse) {
+                      shownHfCollapseBar = true;
+                    }
+                    const showRefsCollapse =
+                      foldNoise &&
+                      noiseKind === 'reference' &&
+                      !shownRefsCollapseBar &&
+                      refCount > 0;
+                    if (showRefsCollapse) {
+                      shownRefsCollapseBar = true;
+                    }
 
-                          return (
-                            <div
-                              key={sentence.seq_id}
-                              ref={(el) => {
-                                if (el) zhSeqElsRef.current.set(sentence.seq_id, el);
-                                else zhSeqElsRef.current.delete(sentence.seq_id);
-                              }}
-                              className={[
-                                'bi-zh-sentence-item',
-                                'bi-zh-sentence-card',
-                                sentence.low_confidence ? 'is-low-confidence' : '',
-                                !hasZh ? 'is-untranslated' : '',
-                                isSentenceHovered ? 'is-cross-hover' : '',
-                                isSentenceActive ? 'is-cross-active' : '',
-                                isSentencePulsing ? 'is-locate-pulse' : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' ')}
-                              data-seq-id={sentence.seq_id}
-                              onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
-                              onMouseLeave={() => setHoveredSeqId(null)}
-                              onClick={() => handleClickZhSentence(sentence.seq_id, blockId, pageNum)}
-                              onContextMenu={(e) =>
-                                openQuickNoteForBlock(
-                                  e,
-                                  pageNum,
-                                  blockId,
-                                  [sentence],
-                                  sentence.source_text,
-                                )
-                              }
-                            >
-                              <div className="bi-zh-sentence-row">
-                                <span className="bi-seq-pill bi-seq-badge">{sentence.seq_id}</span>
-                                <div className="bi-zh-sentence-content">
-                                  {sentence.low_confidence && (
-                                    <button
-                                      type="button"
-                                      className="low-confidence-badge bi-low-conf"
-                                      onClick={(e) => {
+                    const collapseControls = (
+                      <>
+                        {showHfCollapse && (
+                          <button
+                            type="button"
+                            className="bi-noise-fold-chip is-expanded"
+                            aria-expanded={true}
+                            onClick={() => togglePageNoiseExpanded(pageNum)}
+                          >
+                            <ChevronDown size={12} />
+                            <span>已展开 {hfCount} 条页眉/版权信息 · 收起</span>
+                          </button>
+                        )}
+                        {showRefsCollapse && (
+                          <button
+                            type="button"
+                            className="bi-noise-fold-card is-expanded"
+                            aria-expanded={true}
+                            onClick={() => setReferencesExpanded(false)}
+                          >
+                            <BookOpen size={13} />
+                            <span>已展开参考文献区（本页 {refCount} 条）· 收起</span>
+                            <ChevronDown size={13} className="bi-noise-fold-caret" />
+                          </button>
+                        )}
+                      </>
+                    );
+
+                    if (isProseMode) {
+                      const paraKind = classifyProseParagraphKind(entry, chunkSentences);
+                      const editingSentence =
+                        chunkSentences.find((s) => s.seq_id === editingSeqId) ?? null;
+                      const openGlossSentences = chunkSentences.filter((s) =>
+                        expandedGlossSeqIds.has(s.seq_id),
+                      );
+                      const blockHasActiveSentence = chunkSentences.some(
+                        (s) => s.seq_id === activeSeqId,
+                      );
+
+                      return (
+                        <React.Fragment key={`bi-zh-blk-${blockId}-${chunkIndex}`}>
+                          {collapseControls}
+                          <div
+                            ref={
+                              isFirstChunkForBlock
+                                ? (el) => {
+                                    if (el) zhBlockElsRef.current.set(blockId, el);
+                                    else zhBlockElsRef.current.delete(blockId);
+                                  }
+                                : undefined
+                            }
+                            className={[
+                              'bi-zh-block',
+                              'is-prose-block',
+                              `is-kind-${paraKind}`,
+                              isHeading ? 'is-heading' : '',
+                              blockHasActiveSentence ? 'has-active-sentence' : '',
+                              noiseKind ? 'is-noise-expanded' : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' ')}
+                            data-bi-zh-block={blockId}
+                          >
+                            <p className={`bi-zh-prose-para is-kind-${paraKind}`}>
+                              {chunkSentences.map((sentence, idx) => {
+                                const hasZh = Boolean(sentence.translated_text?.trim());
+                                const isSentenceHovered = hoveredSeqId === sentence.seq_id;
+                                const isSentenceActive = activeSeqId === sentence.seq_id;
+                                const isSentencePulsing = pulsingSeqId === sentence.seq_id;
+                                const isSentenceEditing = editingSeqId === sentence.seq_id;
+                                const conf = formatConfidencePercent(sentence.alignment_confidence);
+                                const nextSentence = chunkSentences[idx + 1];
+                                const trailingSpace =
+                                  nextSentence &&
+                                  needsSpaceBetweenInlineSentences(
+                                    getSentenceDisplayText(sentence),
+                                    getSentenceDisplayText(nextSentence),
+                                  )
+                                    ? ' '
+                                    : '';
+
+                                return (
+                                  <React.Fragment key={sentence.seq_id}>
+                                    <span
+                                      ref={(el) => {
+                                        if (el) zhSeqElsRef.current.set(sentence.seq_id, el);
+                                        else zhSeqElsRef.current.delete(sentence.seq_id);
+                                      }}
+                                      className={[
+                                        'bi-zh-prose-sent',
+                                        hasZh ? 'bi-zh-text' : 'bi-prose-untranslated',
+                                        sentence.low_confidence ? 'is-low-confidence' : '',
+                                        isSentenceHovered ? 'is-cross-hover' : '',
+                                        isSentenceActive || isSentenceEditing ? 'is-cross-active' : '',
+                                        isSentencePulsing ? 'is-locate-pulse' : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' ')}
+                                      data-seq-id={sentence.seq_id}
+                                      title={
+                                        sentence.low_confidence
+                                          ? `${sentence.seq_id} · 自动对齐置信度偏低${conf !== null ? ` (${conf}%)` : ''}，点击操作或双击修订`
+                                          : undefined
+                                      }
+                                      onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
+                                      onMouseLeave={() => setHoveredSeqId(null)}
+                                      onClick={(e) =>
+                                        handleClickZhSentence(
+                                          sentence.seq_id,
+                                          blockId,
+                                          pageNum,
+                                          e.detail,
+                                        )
+                                      }
+                                      onDoubleClick={(e) => {
                                         e.stopPropagation();
                                         startEditSentence(sentence);
                                       }}
-                                      title="自动对齐置信度偏低，点击修订"
+                                      onContextMenu={(e) =>
+                                        openQuickNoteForBlock(
+                                          e,
+                                          pageNum,
+                                          blockId,
+                                          [sentence],
+                                          sentence.source_text,
+                                        )
+                                      }
                                     >
-                                      <AlertTriangle size={10} />
-                                      待校对{conf !== null ? ` ${conf}%` : ''}
-                                    </button>
-                                  )}
-                                  {hasZh ? (
-                                    <span className="bi-zh-text">
-                                      {renderLinkedText(sentence.translated_text ?? '')}
+                                      {hasZh
+                                        ? renderLinkedText(sentence.translated_text ?? '')
+                                        : sentence.source_text}
                                     </span>
-                                  ) : (
-                                    <span className="bi-untranslated-placeholder">
-                                      [待译] {sentence.source_text}
-                                    </span>
-                                  )}
-                                </div>
-                                <div
-                                  className="bi-sentence-tools"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <button
-                                    type="button"
-                                    className="sentence-icon-btn"
-                                    title="模式 3：逐词直注"
-                                    onClick={() => void onRequestGloss([sentence.seq_id])}
-                                  >
-                                    <Languages size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="sentence-icon-btn"
-                                    title="编辑中文译文"
-                                    onClick={() => startEditSentence(sentence)}
-                                  >
-                                    <Pencil size={12} />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="sentence-icon-btn"
-                                    title="速记到笔记"
-                                    onClick={(e) =>
-                                      onOpenQuickNote({
-                                        x: e.clientX,
-                                        y: e.clientY,
-                                        pageNum: sentence.page_num,
-                                        blockId,
-                                        sourceText: sentence.source_text,
-                                        translatedText: sentence.translated_text ?? undefined,
-                                        seqId: sentence.seq_id,
-                                      })
-                                    }
-                                  >
-                                    <BookmarkPlus size={12} />
-                                  </button>
-                                </div>
-                              </div>
+                                    {trailingSpace}
+                                  </React.Fragment>
+                                );
+                              })}
+                            </p>
 
-                              {isGlossOpen && (
+                            {editingSentence && (
+                              <div className="bi-prose-inline-panel">
+                                {renderInlineEditor(editingSentence)}
+                              </div>
+                            )}
+
+                            {openGlossSentences.map((gs) => (
+                              <div
+                                key={`bi-prose-gloss-${gs.seq_id}`}
+                                className="bi-gloss-wrap bi-prose-gloss-wrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <WordGlossBar
+                                  sentence={gs}
+                                  isLoading={loadingGlossSeqIds.has(gs.seq_id)}
+                                  onSaveTokens={onSaveGlossTokens}
+                                  onRefreshGloss={onRefreshGloss}
+                                  onAddToNotes={onAddToNotes}
+                                  onClose={onCloseGloss}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </React.Fragment>
+                      );
+                    }
+
+                    return (
+                      <React.Fragment key={`bi-zh-blk-${blockId}-${chunkIndex}`}>
+                        {collapseControls}
+                        <div
+                          ref={
+                            isFirstChunkForBlock
+                              ? (el) => {
+                                  if (el) zhBlockElsRef.current.set(blockId, el);
+                                  else zhBlockElsRef.current.delete(blockId);
+                                }
+                              : undefined
+                          }
+                          className={[
+                            'bi-zh-block',
+                            isHeading ? 'is-heading' : '',
+                            noiseKind ? 'is-noise-expanded' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          data-bi-zh-block={blockId}
+                        >
+                          <div className="bi-zh-block-sentences">
+                            {chunkSentences.map((sentence) => {
+                              const hasZh = Boolean(sentence.translated_text?.trim());
+                              const isEditing = editingSeqId === sentence.seq_id;
+                              const isGlossOpen = expandedGlossSeqIds.has(sentence.seq_id);
+                              const isSentenceHovered = hoveredSeqId === sentence.seq_id;
+                              const isSentenceActive = activeSeqId === sentence.seq_id;
+                              const isSentencePulsing = pulsingSeqId === sentence.seq_id;
+                              const conf = formatConfidencePercent(sentence.alignment_confidence);
+
+                              if (isEditing) {
+                                return (
+                                  <React.Fragment key={sentence.seq_id}>
+                                    {renderInlineEditor(sentence)}
+                                  </React.Fragment>
+                                );
+                              }
+
+                              return (
                                 <div
-                                  className="bi-gloss-wrap"
-                                  onClick={(e) => e.stopPropagation()}
+                                  key={sentence.seq_id}
+                                  ref={(el) => {
+                                    if (el) zhSeqElsRef.current.set(sentence.seq_id, el);
+                                    else zhSeqElsRef.current.delete(sentence.seq_id);
+                                  }}
+                                  className={[
+                                    'bi-zh-sentence-item',
+                                    'bi-zh-sentence-card',
+                                    sentence.low_confidence ? 'is-low-confidence' : '',
+                                    !hasZh ? 'is-untranslated' : '',
+                                    isSentenceHovered ? 'is-cross-hover' : '',
+                                    isSentenceActive ? 'is-cross-active' : '',
+                                    isSentencePulsing ? 'is-locate-pulse' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ')}
+                                  data-seq-id={sentence.seq_id}
+                                  onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
+                                  onMouseLeave={() => setHoveredSeqId(null)}
+                                  onClick={(e) =>
+                                    handleClickZhSentence(
+                                      sentence.seq_id,
+                                      blockId,
+                                      pageNum,
+                                      e.detail,
+                                    )
+                                  }
+                                  onContextMenu={(e) =>
+                                    openQuickNoteForBlock(
+                                      e,
+                                      pageNum,
+                                      blockId,
+                                      [sentence],
+                                      sentence.source_text,
+                                    )
+                                  }
                                 >
-                                  <WordGlossBar
-                                    sentence={sentence}
-                                    isLoading={loadingGlossSeqIds.has(sentence.seq_id)}
-                                    onSaveTokens={onSaveGlossTokens}
-                                    onRefreshGloss={onRefreshGloss}
-                                    onAddToNotes={onAddToNotes}
-                                    onClose={onCloseGloss}
-                                  />
+                                  <div className="bi-zh-sentence-row">
+                                    <span className="bi-seq-pill bi-seq-badge">
+                                      {sentence.seq_id}
+                                    </span>
+                                    <div className="bi-zh-sentence-content">
+                                      {sentence.low_confidence && (
+                                        <button
+                                          type="button"
+                                          className="low-confidence-badge bi-low-conf"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            startEditSentence(sentence);
+                                          }}
+                                          title="自动对齐置信度偏低，点击修订"
+                                        >
+                                          <AlertTriangle size={10} />
+                                          待校对{conf !== null ? ` ${conf}%` : ''}
+                                        </button>
+                                      )}
+                                      {hasZh ? (
+                                        <span className="bi-zh-text">
+                                          {renderLinkedText(sentence.translated_text ?? '')}
+                                        </span>
+                                      ) : (
+                                        <span className="bi-untranslated-placeholder">
+                                          [待译] {sentence.source_text}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div
+                                      className="bi-sentence-tools"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="sentence-icon-btn"
+                                        title="模式 3：逐词直注"
+                                        onClick={() => void onRequestGloss([sentence.seq_id])}
+                                      >
+                                        <Languages size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="sentence-icon-btn"
+                                        title="编辑中文译文"
+                                        onClick={() => startEditSentence(sentence)}
+                                      >
+                                        <Pencil size={12} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="sentence-icon-btn"
+                                        title="速记到笔记"
+                                        onClick={(e) =>
+                                          onOpenQuickNote({
+                                            x: e.clientX,
+                                            y: e.clientY,
+                                            pageNum: sentence.page_num,
+                                            blockId,
+                                            sourceText: sentence.source_text,
+                                            translatedText: sentence.translated_text ?? undefined,
+                                            seqId: sentence.seq_id,
+                                          })
+                                        }
+                                      >
+                                        <BookmarkPlus size={12} />
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {isGlossOpen && (
+                                    <div
+                                      className="bi-gloss-wrap"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <WordGlossBar
+                                        sentence={sentence}
+                                        isLoading={loadingGlossSeqIds.has(sentence.seq_id)}
+                                        onSaveTokens={onSaveGlossTokens}
+                                        onRefreshGloss={onRefreshGloss}
+                                        onAddToNotes={onAddToNotes}
+                                        onClose={onCloseGloss}
+                                      />
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        })}
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    </React.Fragment>
-                  );
-                })}
-              </section>
-            );
-          })}
+                      </React.Fragment>
+                    );
+                  })}
+                </section>
+              );
+            })}
+          </div>
         </div>
+
+        {activeDockSentence && (
+          <div
+            className="bi-prose-action-dock"
+            role="toolbar"
+            aria-label={`当前选中句 ${activeDockSentence.seq_id} 操作栏`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="bi-dock-seq" title="当前定位句号（支持 J / K 切换上下句，Esc 收起）">
+              {activeDockSentence.seq_id}
+            </span>
+            {activeDockSentence.low_confidence && (
+              <button
+                type="button"
+                className="low-confidence-badge bi-dock-low-conf"
+                onClick={() => startEditSentence(activeDockSentence)}
+                title="自动对齐置信度偏低，点击修订"
+              >
+                <AlertTriangle size={10} />
+                待校对{activeDockConf !== null ? ` ${activeDockConf}%` : ''}
+              </button>
+            )}
+            <span className="bi-dock-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className={`bi-dock-btn ${isActiveDockGlossOpen ? 'is-active' : ''}`}
+              onClick={() => {
+                if (isActiveDockGlossOpen) {
+                  onCloseGloss(activeDockSentence.seq_id);
+                } else {
+                  void onRequestGloss([activeDockSentence.seq_id]);
+                }
+              }}
+              title="模式 3：展开或收起本句逐词直注"
+            >
+              <Languages size={13} />
+              <span>词注</span>
+            </button>
+            <button
+              type="button"
+              className="bi-dock-btn"
+              onClick={() => startEditSentence(activeDockSentence)}
+              title="修订本句中文译文（也可双击任意句编辑）"
+            >
+              <Pencil size={13} />
+              <span>编辑</span>
+            </button>
+            <button
+              type="button"
+              className="bi-dock-btn"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onOpenQuickNote({
+                  x: rect.left,
+                  y: Math.max(72, rect.top - 12),
+                  pageNum: activeDockSentence.page_num,
+                  blockId: activeDockSentence.block_id,
+                  sourceText: activeDockSentence.source_text,
+                  translatedText: activeDockSentence.translated_text ?? undefined,
+                  seqId: activeDockSentence.seq_id,
+                });
+              }}
+              title="将本句速记到笔记（也可右键任意句速记）"
+            >
+              <BookmarkPlus size={13} />
+              <span>速记</span>
+            </button>
+            <span className="bi-dock-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="bi-dock-btn bi-dock-close"
+              onClick={() => {
+                setActiveSeqId(null);
+                setActiveBlockId(null);
+              }}
+              title="取消选中（Esc）"
+              aria-label="取消选中"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   // Pane B2: Mounted Translated PDF Pane (for dual_pdf)
   const renderMountedPdfPane = (): React.ReactNode => (
@@ -3172,6 +3675,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
           ref={rowScrollRef}
           className="bi-row-scroll"
           onScroll={handleRowScroll}
+          onClick={handleClearOnBlankClick}
         >
           <div className="bi-row-sheet">
             {pagesData.map(({ pageNum, entries }) => {
@@ -3212,6 +3716,22 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                   {chunks.map((chunk) => {
                     if (chunk.kind === 'media') {
                       return renderFigureOrEquationCard(chunk.entry, pageNum, true);
+                    }
+                    if (chunk.kind === 'heading_plain') {
+                      const hBlock = chunk.entry.block;
+                      return (
+                        <h3
+                          key={`bi-row-hdg-${hBlock.id}`}
+                          ref={(el) => {
+                            if (el) rowBlockElsRef.current.set(hBlock.id, el);
+                            else rowBlockElsRef.current.delete(hBlock.id);
+                          }}
+                          className="bi-zh-standalone-heading bi-row-standalone-heading bi-row-fullspan"
+                          data-bi-row-block={hBlock.id}
+                        >
+                          {hBlock.source_text.trim()}
+                        </h3>
+                      );
                     }
                     if (chunk.kind === 'folded_hf') {
                       return (
@@ -3423,8 +3943,15 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                 data-seq-id={sentence.seq_id}
                                 onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
                                 onMouseLeave={() => setHoveredSeqId(null)}
-                                onClick={() => {
+                                onClick={(e) => {
                                   if (!isEditing) {
+                                    if (window.getSelection()?.toString().trim()) {
+                                      return;
+                                    }
+                                    if (e.detail === 1 && activeSeqId === sentence.seq_id) {
+                                      clearActiveHighlight();
+                                      return;
+                                    }
                                     setActiveSeqId(sentence.seq_id);
                                     setActiveBlockId(blockId);
                                     reportVisiblePage(pageNum);
@@ -3515,33 +4042,53 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                         ) : (
                           <div className="bi-para-zh-wrap">
                             <p className="bi-para-flow">
-                              {chunkSentences.map((s) => {
+                              {chunkSentences.map((s, idx) => {
                                 const hasZh = Boolean(s.translated_text?.trim());
+                                const nextSentence = chunkSentences[idx + 1];
+                                const trailingSpace =
+                                  nextSentence &&
+                                  needsSpaceBetweenInlineSentences(
+                                    getSentenceDisplayText(s),
+                                    getSentenceDisplayText(nextSentence),
+                                  )
+                                    ? ' '
+                                    : '';
                                 return (
-                                  <span
-                                    key={`zh-${s.seq_id}`}
-                                    className={[
-                                      'bi-para-span',
-                                      hasZh ? 'bi-zh-text bi-row-zh-text' : 'bi-untranslated-inline',
-                                      hoveredSeqId === s.seq_id ? 'is-seq-hover' : '',
-                                      activeSeqId === s.seq_id ? 'is-seq-active is-cross-active' : '',
-                                      pulsingSeqId === s.seq_id ? 'is-locate-pulse' : '',
-                                    ]
-                                      .filter(Boolean)
-                                      .join(' ')}
-                                    onMouseEnter={() => setHoveredSeqId(s.seq_id)}
-                                    onMouseLeave={() => setHoveredSeqId(null)}
-                                    onClick={() => {
-                                      setActiveSeqId(s.seq_id);
-                                      setActiveBlockId(blockId);
-                                    }}
-                                    onDoubleClick={() => startEditSentence(s)}
-                                  >
-                                    {hasZh
-                                      ? renderLinkedText(s.translated_text ?? '')
-                                      : `[${s.seq_id} 待译]`}
-                                    {hasZh ? '' : ' '}
-                                  </span>
+                                  <React.Fragment key={`zh-${s.seq_id}`}>
+                                    <span
+                                      className={[
+                                        'bi-para-span',
+                                        hasZh ? 'bi-zh-text bi-row-zh-text' : 'bi-untranslated-inline',
+                                        hoveredSeqId === s.seq_id ? 'is-seq-hover' : '',
+                                        activeSeqId === s.seq_id ? 'is-seq-active is-cross-active' : '',
+                                        pulsingSeqId === s.seq_id ? 'is-locate-pulse' : '',
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' ')}
+                                      onMouseEnter={() => setHoveredSeqId(s.seq_id)}
+                                      onMouseLeave={() => setHoveredSeqId(null)}
+                                      onClick={(e) => {
+                                        if (window.getSelection()?.toString().trim()) {
+                                          return;
+                                        }
+                                        if (e.detail >= 2) {
+                                          return;
+                                        }
+                                        if (activeSeqId === s.seq_id) {
+                                          clearActiveHighlight();
+                                          return;
+                                        }
+                                        setActiveSeqId(s.seq_id);
+                                        setActiveBlockId(blockId);
+                                      }}
+                                      onDoubleClick={() => startEditSentence(s)}
+                                    >
+                                      {hasZh
+                                        ? renderLinkedText(s.translated_text ?? '')
+                                        : `[${s.seq_id} 待译]`}
+                                    </span>
+                                    {trailingSpace}
+                                  </React.Fragment>
                                 );
                               })}
                             </p>

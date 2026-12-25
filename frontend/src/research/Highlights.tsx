@@ -114,8 +114,8 @@ export const PdfHighlightOverlay: React.FC<PdfHighlightOverlayProps> = ({
           style={{
             left: `${(Math.max(0, previewRect[0]) * 100).toFixed(3)}%`,
             top: `${(Math.max(0, previewRect[1]) * 100).toFixed(3)}%`,
-            width: `${(Math.max(0.1, previewRect[2] - previewRect[0]) * 100).toFixed(3)}%`,
-            height: `${(Math.max(0.1, previewRect[3] - previewRect[1]) * 100).toFixed(3)}%`,
+            width: `${Math.max(0.1, (Math.min(1, previewRect[2]) - Math.max(0, previewRect[0])) * 100).toFixed(3)}%`,
+            height: `${Math.max(0.1, (Math.min(1, previewRect[3]) - Math.max(0, previewRect[1])) * 100).toFixed(3)}%`,
             pointerEvents: 'none',
           }}
         />

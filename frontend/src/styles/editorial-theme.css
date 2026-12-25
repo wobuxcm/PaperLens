@@ -4230,3 +4230,388 @@ html[data-theme='dark'] .digest-retry-btn:hover:not(:disabled) {
   border-top-color: var(--teal-primary);
   animation: spinAnim 0.85s linear infinite;
 }
+
+/* ==========================================================================
+   Bilingual Prose Mode (连贯成文排版) & Floating Sentence Action Dock
+   Renders the Chinese translation pane like a directly translated paper while
+   keeping 100% of sentence-level hover, click sync, gloss, edit, and notes.
+   ========================================================================== */
+
+.bi-pane-zh {
+  position: relative;
+}
+
+/* Compact 「成文 | 逐句」 segmented switch inside ZH pane header */
+.bi-zh-flow-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--seg-track-bg);
+  flex-shrink: 0;
+}
+
+.bi-zh-flow-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 19px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4.5px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-sans-zh);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.13s ease, color 0.13s ease, box-shadow 0.13s ease;
+}
+
+.bi-zh-flow-btn:hover {
+  color: var(--ink-primary);
+}
+
+.bi-zh-flow-btn.active {
+  background: var(--seg-active-bg);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: var(--seg-active-shadow);
+}
+
+/* Continuous paper-like sheet & generous academic page typography */
+.bi-zh-sheet.is-prose {
+  max-width: 780px;
+  gap: 18px;
+}
+
+.bi-zh-sheet.is-prose .bi-zh-page-section {
+  padding: clamp(20px, 2.8vw, 30px) clamp(20px, 3.6vw, 38px) clamp(24px, 3vw, 34px);
+  gap: 0;
+}
+
+.bi-zh-sheet.is-prose .bi-page-divider {
+  margin-bottom: 16px;
+  padding-bottom: 7px;
+}
+
+.bi-zh-sheet.is-prose .bi-zh-block {
+  padding: 0;
+  border-top: none;
+  margin: 0 0 0.88em 0;
+}
+
+.bi-zh-sheet.is-prose .bi-zh-block + .bi-zh-block {
+  padding-top: 0;
+  border-top: none;
+}
+
+.bi-zh-sheet.is-prose .bi-zh-block:last-child {
+  margin-bottom: 0;
+}
+
+.bi-zh-sheet.is-prose .bi-media-card {
+  margin: 14px 0 16px;
+}
+
+.bi-zh-sheet.is-prose .bi-noise-fold-chip,
+.bi-zh-sheet.is-prose .bi-noise-fold-card {
+  margin: 0 0 12px 0;
+}
+
+/* Standalone section headings (e.g. 1. Introduction, 2. Principles) */
+.bi-zh-standalone-heading {
+  margin: 1.25em 0 0.55em -6px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-family: var(--font-sans-zh);
+  font-size: calc(var(--bi-zh-font-size, 15px) + 2px);
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: background-color 0.13s ease, color 0.13s ease;
+}
+
+.bi-page-divider + .bi-zh-standalone-heading,
+.bi-noise-fold-chip + .bi-zh-standalone-heading {
+  margin-top: 0.15em;
+}
+
+.bi-zh-standalone-heading:hover,
+.bi-zh-standalone-heading.is-cross-hover {
+  background: var(--pdf-sentence-hover);
+}
+
+.bi-zh-standalone-heading.is-cross-active {
+  background: var(--pdf-sentence-active);
+  color: var(--teal-hover);
+}
+
+.bi-zh-standalone-heading.is-locate-pulse {
+  animation: editorialProsePulse 1.5s ease;
+}
+
+.bi-row-standalone-heading {
+  margin: 10px 0 4px;
+  padding: 4px 12px;
+  cursor: default;
+}
+
+/* Flowing Chinese academic paragraphs */
+.bi-zh-prose-para {
+  margin: 0;
+  font-family: var(--font-sans-zh);
+  font-size: var(--bi-zh-font-size, 15px);
+  line-height: 1.88;
+  letter-spacing: 0.015em;
+  color: var(--ink-body);
+  text-align: justify;
+  text-justify: inter-ideograph;
+  word-break: break-word;
+}
+
+.bi-zh-prose-para.is-kind-body {
+  text-indent: 2em;
+}
+
+.bi-zh-prose-para.is-kind-continuation {
+  text-indent: 0;
+}
+
+.bi-zh-block.is-prose-block.is-kind-heading {
+  margin: 1.25em 0 0.55em;
+}
+
+.bi-zh-prose-para.is-kind-heading {
+  text-indent: 0;
+  text-align: left;
+  font-size: calc(var(--bi-zh-font-size, 15px) + 2.5px);
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink-primary);
+}
+
+.bi-zh-block.is-prose-block.is-kind-subheading {
+  margin: 1.1em 0 0.42em;
+}
+
+.bi-zh-prose-para.is-kind-subheading {
+  text-indent: 0;
+  text-align: left;
+  font-size: calc(var(--bi-zh-font-size, 15px) + 1px);
+  font-weight: 650;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.bi-zh-block.is-prose-block.is-kind-abstract {
+  margin: 4px 0 16px;
+  padding: 12px 16px;
+  background: var(--bg-subtle);
+  border-left: 2.5px solid var(--teal-border);
+  border-radius: 0 7px 7px 0;
+}
+
+.bi-zh-prose-para.is-kind-abstract {
+  text-indent: 0;
+  font-size: calc(var(--bi-zh-font-size, 15px) - 0.5px);
+  line-height: 1.82;
+}
+
+.bi-zh-block.is-prose-block.is-kind-caption {
+  margin: 6px 0 12px;
+}
+
+.bi-zh-prose-para.is-kind-caption {
+  text-indent: 0;
+  font-size: calc(var(--bi-zh-font-size, 15px) - 1px);
+  line-height: 1.72;
+  color: var(--ink-secondary);
+}
+
+/* Inline sentence spans inside flowing prose — invisible when idle, crisp on hover/active */
+.bi-zh-prose-sent {
+  display: inline;
+  border-radius: 3px;
+  padding: 1px 0;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  cursor: pointer;
+  transition: background-color 0.12s ease, box-shadow 0.12s ease, color 0.12s ease;
+}
+
+.bi-zh-prose-para .bi-zh-prose-sent.bi-zh-text {
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+}
+
+.bi-zh-prose-sent.bi-prose-untranslated {
+  font-family: var(--font-serif-en);
+  font-size: calc(var(--bi-zh-font-size, 15px) - 0.5px);
+  font-style: italic;
+  color: var(--ink-muted);
+  opacity: 0.9;
+}
+
+.bi-zh-prose-sent.is-low-confidence {
+  text-decoration: underline wavy var(--amber-primary);
+  text-decoration-thickness: 1.2px;
+  text-underline-offset: 4px;
+}
+
+.bi-zh-prose-sent:hover,
+.bi-zh-prose-sent.is-cross-hover {
+  background: var(--pdf-sentence-hover);
+}
+
+.bi-zh-prose-sent.is-cross-active {
+  background: var(--pdf-sentence-active);
+  box-shadow: inset 0 -1.5px 0 var(--pdf-sentence-active-line);
+}
+
+.bi-zh-prose-sent.is-locate-pulse {
+  animation: editorialProsePulse 1.5s ease;
+}
+
+@keyframes editorialProsePulse {
+  0% {
+    background: var(--pdf-sentence-pulse);
+    box-shadow: inset 0 -2px 0 var(--teal-primary);
+  }
+  100% {
+    background: var(--pdf-sentence-active);
+    box-shadow: inset 0 -1.5px 0 var(--pdf-sentence-active-line);
+  }
+}
+
+.bi-prose-inline-panel,
+.bi-prose-gloss-wrap {
+  margin-top: 10px;
+  text-indent: 0;
+}
+
+/* Floating Active-Sentence Action Dock (zero clutter while reading, 1-click access on select) */
+.bi-prose-action-dock {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 5px 6px 5px 11px;
+  border-radius: 999px;
+  background: var(--popover-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink-primary);
+  animation: biDockSlideUp 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes biDockSlideUp {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.bi-dock-seq {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--teal-primary);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.bi-dock-low-conf {
+  margin: 0 0 0 2px;
+}
+
+.bi-dock-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.bi-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans-zh);
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.13s ease, color 0.13s ease;
+}
+
+.bi-dock-btn:hover,
+.bi-dock-btn:focus-visible {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+  outline: none;
+}
+
+.bi-dock-btn.is-active {
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+  font-weight: 600;
+}
+
+.bi-dock-btn.bi-dock-close {
+  padding: 0;
+  width: 24px;
+  justify-content: center;
+  color: var(--ink-muted);
+}
+
+.bi-dock-btn.bi-dock-close:hover {
+  color: var(--ink-primary);
+}
+
+/* Match row-aligned paragraph mode typography polish */
+.bi-para-flow {
+  text-align: justify;
+  text-justify: inter-ideograph;
+}
+
+.bi-para-span {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.bi-para-span.is-seq-hover {
+  background: var(--pdf-sentence-hover);
+  box-shadow: none;
+}
+
+.bi-para-span.is-seq-active {
+  background: var(--pdf-sentence-active);
+  box-shadow: inset 0 -1.5px 0 var(--pdf-sentence-active-line);
+}

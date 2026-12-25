@@ -120,7 +120,8 @@ export const MAX_ZH_FONT_SIZE = 22;
 
 export const DEFAULT_BILINGUAL_PREFS: BilingualPrefs = {
   layout: 'pdf_split',
-  granularity: 'sentence',
+  granularity: 'paragraph',
+  zhFlowMode: 'prose',
   swapSides: false,
   syncScroll: true,
   splitRatio: 0.5,
@@ -161,9 +162,14 @@ export function loadBilingualPrefs(): BilingualPrefs {
       rec.granularity === 'paragraph' || rec.granularity === 'sentence'
         ? rec.granularity
         : DEFAULT_BILINGUAL_PREFS.granularity;
+    const zhFlowMode =
+      rec.zhFlowMode === 'prose' || rec.zhFlowMode === 'sentence'
+        ? rec.zhFlowMode
+        : DEFAULT_BILINGUAL_PREFS.zhFlowMode;
     return {
       layout,
       granularity,
+      zhFlowMode,
       swapSides: rec.swapSides === true,
       syncScroll: rec.syncScroll !== false,
       splitRatio:
@@ -188,6 +194,7 @@ export function persistBilingualPrefs(prefs: BilingualPrefs): void {
       JSON.stringify({
         layout: prefs.layout,
         granularity: prefs.granularity,
+        zhFlowMode: prefs.zhFlowMode,
         swapSides: prefs.swapSides,
         syncScroll: prefs.syncScroll,
         splitRatio: clampSplitRatio(prefs.splitRatio),

@@ -501,6 +501,8 @@ export type BilingualLayoutMode = 'pdf_split' | 'row_aligned' | 'dual_pdf';
 
 export type BilingualGranularity = 'paragraph' | 'sentence';
 
+export type BilingualZhFlowMode = 'prose' | 'sentence';
+
 export type ReadingTheme = 'paper' | 'warm' | 'dark';
 
 export interface ThemePrefs {
@@ -511,6 +513,7 @@ export interface ThemePrefs {
 export interface BilingualPrefs {
   layout: BilingualLayoutMode;
   granularity: BilingualGranularity;
+  zhFlowMode: BilingualZhFlowMode;
   swapSides: boolean;
   syncScroll: boolean;
   splitRatio: number;
