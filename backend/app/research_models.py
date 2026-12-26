@@ -1,6 +1,7 @@
 """Additional reader contracts. Model usage always requires an explicit request."""
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -11,6 +12,8 @@ Coord = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 Area = tuple[Coord, Coord, Coord, Coord]
 ContentKind = Literal["text", "formula", "table"]
 RecognitionMethod = Literal["windows", "vision", "manual"]
+_INK_ID_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+_IMAGE_DATA_URL_RE = re.compile(r"\Adata:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+\Z")
 
 
 class StrictRequest(BaseModel):
@@ -84,6 +87,16 @@ class AskRequest(ModelOptions):
     seq_id: str | None = Field(default=None, max_length=80)
     use_ai: bool = False
     image_bbox: Area | None = None
+    image_data_url: str | None = Field(default=None, max_length=3_000_000)
+
+    @field_validator("image_data_url")
+    @classmethod
+    def valid_image_data_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _IMAGE_DATA_URL_RE.match(value):
+            raise ValueError("图片数据格式无效，仅支持 png/jpeg/webp 的 base64 data URL。")
+        return value
 
 
 class Evidence(BaseModel):
@@ -326,4 +339,75 @@ class PaperArchiveExportResponse(BaseModel):
     filename: str
     markdown: str
     stats: ArchiveExportStats
+
+
+InkLayer = Literal["pdf", "scratchpad"]
+InkTool = Literal["pen", "highlighter"]
+InkPoint = tuple[Coord, Coord, Coord]
+
+
+class InkStrokeCreate(StrictRequest):
+    id: str | None = Field(default=None, min_length=1, max_length=80)
+    page_num: int = Field(ge=1)
+    layer: InkLayer = "pdf"
+    tool: InkTool = "pen"
+    color: Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")] = "#1d4ed8"
+    width: float = Field(gt=0, le=0.08, allow_inf_nan=False)
+    opacity: float = Field(gt=0, le=1.0, allow_inf_nan=False)
+    points: list[InkPoint] = Field(min_length=1, max_length=2500)
+    bbox: Area
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _INK_ID_RE.match(value):
+            raise ValueError("墨迹 ID 仅允许字母、数字、下划线和连字符。")
+        return value
+
+    @field_validator("bbox")
+    @classmethod
+    def valid_bbox(cls, value: Area) -> Area:
+        x0, y0, x1, y1 = value
+        if x0 > x1 or y0 > y1:
+            raise ValueError("墨迹边界框无效，要求 x0 <= x1 且 y0 <= y1。")
+        return value
+
+
+class InkStrokeBatchCreate(StrictRequest):
+    strokes: list[InkStrokeCreate] = Field(min_length=1, max_length=100)
+
+
+class InkStrokeBulkDelete(StrictRequest):
+    stroke_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=80)]] | None = Field(
+        default=None, max_length=500
+    )
+    page_num: int | None = Field(default=None, ge=1)
+    layer: InkLayer | None = None
+
+    @model_validator(mode="after")
+    def require_target(self) -> InkStrokeBulkDelete:
+        if not self.stroke_ids and self.page_num is None:
+            raise ValueError("批量删除至少需要提供非空的 stroke_ids 或 page_num。")
+        return self
+
+
+class InkStrokeItem(BaseModel):
+    id: str
+    paper_id: str
+    page_num: int
+    layer: InkLayer
+    tool: InkTool
+    color: str
+    width: float
+    opacity: float
+    points: list[InkPoint]
+    bbox: Area
+    created_at: str
+
+
+class InkBulkDeleteResponse(BaseModel):
+    ok: bool = True
+    deleted: int
 

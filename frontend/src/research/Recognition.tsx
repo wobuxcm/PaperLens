@@ -10,6 +10,15 @@ const full: Box = [0, 0, 1, 1];
 const names = { text: '正文', formula: '公式', table: '表格' };
 const labels = { windows: '本机 OCR', manual: '手动', vision: '视觉模型' };
 const bounds = (n: number) => Math.max(0, Math.min(1, n));
+const clampBox = (b?: Box): Box => {
+  if (!b) return full;
+  const x0 = bounds(Math.min(b[0], b[2]));
+  const y0 = bounds(Math.min(b[1], b[3]));
+  const x1 = bounds(Math.max(b[0], b[2]));
+  const y1 = bounds(Math.max(b[1], b[3]));
+  if (x1 - x0 < 0.005 || y1 - y0 < 0.005) return full;
+  return [x0, y0, x1, y1];
+};
 
 function Crop({ id, page, box, setBox, disabled }: {
   id: string; page: number; box: Box; setBox: (box: Box) => void; disabled: boolean;
@@ -49,9 +58,22 @@ function Crop({ id, page, box, setBox, disabled }: {
 }
 
 export function Recognition({ paper, page: current, target, auth, onClose, onSettings, saveCard, refreshPaper, jump }: PaperTools) {
-  const [page, setPage] = useState(target.draft?.pageNum ?? current);
-  const [box, setBox] = useState<Box>(target.box || full);
+  const [page, setPage] = useState(() =>
+    Math.min(paper.page_count, Math.max(1, target.draft?.pageNum ?? current)),
+  );
+  const [box, setBox] = useState<Box>(() => clampBox(target.box));
   const [kind, setKind] = useState<ContentKind>(target.draft?.equation ? 'formula' : 'text');
+  const prevTargetRef = useRef(target);
+
+  useEffect(() => {
+    if (prevTargetRef.current === target) {
+      return;
+    }
+    prevTargetRef.current = target;
+    setPage(Math.min(paper.page_count, Math.max(1, target.draft?.pageNum ?? current)));
+    setBox(clampBox(target.box));
+    setKind(target.draft?.equation ? 'formula' : 'text');
+  }, [target, paper.page_count, current]);
   const [lang, setLang] = useState('en-US');
   const [available, setAvailable] = useState<string[] | null>(null);
   const [model, setModel] = useState(auth?.model || '');

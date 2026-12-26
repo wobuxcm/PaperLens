@@ -1,0 +1,609 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  Eye,
+  EyeOff,
+  Hand,
+  Highlighter,
+  Lasso,
+  NotebookPen,
+  Pen,
+  PenTool,
+  Redo2,
+  Ruler,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { InkTool } from '../research/api';
+import type { InkActiveTool, InkInputMode } from './InkPageOverlay';
+
+export type InkWidthPreset = 'thin' | 'medium' | 'thick';
+
+export interface InkColorPreset {
+  hex: string;
+  label: string;
+}
+
+export const PEN_COLOR_PRESETS: readonly InkColorPreset[] = [
+  { hex: '#1e293b', label: '墨黑' },
+  { hex: '#dc2626', label: '批注红' },
+  { hex: '#2563eb', label: '公式蓝' },
+  { hex: '#16a34a', label: '方法绿' },
+] as const;
+
+export const HIGHLIGHTER_COLOR_PRESETS: readonly InkColorPreset[] = [
+  { hex: '#facc15', label: '荧光黄' },
+  { hex: '#4ade80', label: '荧光绿' },
+  { hex: '#60a5fa', label: '荧光蓝' },
+  { hex: '#f87171', label: '荧光红' },
+] as const;
+
+export const INK_WIDTH_PRESETS: ReadonlyArray<{
+  key: InkWidthPreset;
+  label: string;
+  penWidth: number;
+  highlighterWidth: number;
+  dotPx: number;
+}> = [
+  { key: 'thin', label: '细', penWidth: 0.0022, highlighterWidth: 0.014, dotPx: 4 },
+  { key: 'medium', label: '中', penWidth: 0.0036, highlighterWidth: 0.022, dotPx: 6.5 },
+  { key: 'thick', label: '粗', penWidth: 0.0058, highlighterWidth: 0.032, dotPx: 9.5 },
+] as const;
+
+export const PEN_DEFAULT_OPACITY = 1.0;
+export const HIGHLIGHTER_DEFAULT_OPACITY = 0.36;
+
+export function resolveInkStrokeStyle(
+  tool: InkTool,
+  penColor: string,
+  highlighterColor: string,
+  widthPreset: InkWidthPreset,
+): { color: string; width: number; opacity: number } {
+  const preset =
+    INK_WIDTH_PRESETS.find((item) => item.key === widthPreset) ?? INK_WIDTH_PRESETS[1];
+  if (tool === 'highlighter') {
+    return {
+      color: highlighterColor,
+      width: preset ? preset.highlighterWidth : 0.022,
+      opacity: HIGHLIGHTER_DEFAULT_OPACITY,
+    };
+  }
+  return {
+    color: penColor,
+    width: preset ? preset.penWidth : 0.0036,
+    opacity: PEN_DEFAULT_OPACITY,
+  };
+}
+
+export interface InkToolbarPrefs {
+  tool: InkActiveTool;
+  penColor: string;
+  highlighterColor: string;
+  widthPreset: InkWidthPreset;
+  inputMode: InkInputMode;
+  straightenHighlighter: boolean;
+  inkVisible: boolean;
+  collapsed: boolean;
+}
+
+const INK_PREFS_STORAGE_KEY = 'paperlens_ink_toolbar_prefs_v1';
+
+export const DEFAULT_INK_TOOLBAR_PREFS: InkToolbarPrefs = {
+  tool: 'off',
+  penColor: PEN_COLOR_PRESETS[0]?.hex ?? '#1e293b',
+  highlighterColor: HIGHLIGHTER_COLOR_PRESETS[0]?.hex ?? '#facc15',
+  widthPreset: 'medium',
+  inputMode: 'pen_only',
+  straightenHighlighter: true,
+  inkVisible: true,
+  collapsed: false,
+};
+
+function isValidHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value);
+}
+
+function isValidTool(value: unknown): value is InkActiveTool {
+  return (
+    value === 'off' ||
+    value === 'pen' ||
+    value === 'highlighter' ||
+    value === 'eraser' ||
+    value === 'lasso'
+  );
+}
+
+function isValidWidthPreset(value: unknown): value is InkWidthPreset {
+  return value === 'thin' || value === 'medium' || value === 'thick';
+}
+
+function isValidInputMode(value: unknown): value is InkInputMode {
+  return value === 'pen_only' || value === 'all_pointers';
+}
+
+export function loadInkToolbarPrefs(): InkToolbarPrefs {
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_INK_TOOLBAR_PREFS };
+  }
+  try {
+    const raw = window.localStorage.getItem(INK_PREFS_STORAGE_KEY);
+    if (!raw) {
+      return { ...DEFAULT_INK_TOOLBAR_PREFS };
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return { ...DEFAULT_INK_TOOLBAR_PREFS };
+    }
+    const rec = parsed as Record<string, unknown>;
+    return {
+      tool: isValidTool(rec.tool) ? rec.tool : DEFAULT_INK_TOOLBAR_PREFS.tool,
+      penColor: isValidHexColor(rec.penColor) ? rec.penColor : DEFAULT_INK_TOOLBAR_PREFS.penColor,
+      highlighterColor: isValidHexColor(rec.highlighterColor)
+        ? rec.highlighterColor
+        : DEFAULT_INK_TOOLBAR_PREFS.highlighterColor,
+      widthPreset: isValidWidthPreset(rec.widthPreset)
+        ? rec.widthPreset
+        : DEFAULT_INK_TOOLBAR_PREFS.widthPreset,
+      inputMode: isValidInputMode(rec.inputMode)
+        ? rec.inputMode
+        : DEFAULT_INK_TOOLBAR_PREFS.inputMode,
+      straightenHighlighter:
+        typeof rec.straightenHighlighter === 'boolean'
+          ? rec.straightenHighlighter
+          : DEFAULT_INK_TOOLBAR_PREFS.straightenHighlighter,
+      inkVisible:
+        typeof rec.inkVisible === 'boolean'
+          ? rec.inkVisible
+          : DEFAULT_INK_TOOLBAR_PREFS.inkVisible,
+      collapsed:
+        typeof rec.collapsed === 'boolean' ? rec.collapsed : DEFAULT_INK_TOOLBAR_PREFS.collapsed,
+    };
+  } catch {
+    return { ...DEFAULT_INK_TOOLBAR_PREFS };
+  }
+}
+
+export function persistInkToolbarPrefs(patch: Partial<InkToolbarPrefs>): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    const next: InkToolbarPrefs = { ...loadInkToolbarPrefs(), ...patch };
+    window.localStorage.setItem(INK_PREFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota or private mode errors cleanly.
+  }
+}
+
+export interface InkFloatingToolbarProps {
+  currentPageNum: number;
+  pageStrokeCount: number;
+  scratchpadStrokeCount?: number;
+  tool: InkActiveTool;
+  penColor: string;
+  highlighterColor: string;
+  widthPreset: InkWidthPreset;
+  inputMode: InkInputMode;
+  straightenHighlighter: boolean;
+  inkVisible: boolean;
+  scratchpadOpen: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  collapsed?: boolean;
+  showTouchFallbackHint?: boolean;
+  onToolChange: (tool: InkActiveTool) => void;
+  onPenColorChange: (color: string) => void;
+  onHighlighterColorChange: (color: string) => void;
+  onWidthPresetChange: (preset: InkWidthPreset) => void;
+  onInputModeChange: (mode: InkInputMode) => void;
+  onStraightenHighlighterChange: (enabled: boolean) => void;
+  onToggleInkVisible: () => void;
+  onToggleScratchpad: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onClearPage: () => void;
+  onCollapsedChange?: (collapsed: boolean) => void;
+  onDismissTouchFallbackHint?: () => void;
+  className?: string;
+}
+
+export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
+  currentPageNum,
+  pageStrokeCount,
+  scratchpadStrokeCount = 0,
+  tool,
+  penColor,
+  highlighterColor,
+  widthPreset,
+  inputMode,
+  straightenHighlighter,
+  inkVisible,
+  scratchpadOpen,
+  canUndo,
+  canRedo,
+  collapsed: controlledCollapsed,
+  showTouchFallbackHint = false,
+  onToolChange,
+  onPenColorChange,
+  onHighlighterColorChange,
+  onWidthPresetChange,
+  onInputModeChange,
+  onStraightenHighlighterChange,
+  onToggleInkVisible,
+  onToggleScratchpad,
+  onUndo,
+  onRedo,
+  onClearPage,
+  onCollapsedChange,
+  onDismissTouchFallbackHint,
+  className,
+}) => {
+  const [internalCollapsed, setInternalCollapsed] = useState<boolean>(
+    () => loadInkToolbarPrefs().collapsed,
+  );
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const isCollapsed = controlledCollapsed ?? internalCollapsed;
+
+  const setCollapsed = (next: boolean): void => {
+    setInternalCollapsed(next);
+    persistInkToolbarPrefs({ collapsed: next });
+    onCollapsedChange?.(next);
+  };
+
+  // Persist preference changes automatically so user settings survive reload.
+  useEffect(() => {
+    persistInkToolbarPrefs({
+      tool,
+      penColor,
+      highlighterColor,
+      widthPreset,
+      inputMode,
+      straightenHighlighter,
+      inkVisible,
+    });
+  }, [tool, penColor, highlighterColor, widthPreset, inputMode, straightenHighlighter, inkVisible]);
+
+  // Reset pending clear confirmation when page changes or becomes empty.
+  useEffect(() => {
+    setConfirmClear(false);
+  }, [currentPageNum, pageStrokeCount]);
+
+  useEffect(() => {
+    if (!confirmClear) {
+      return;
+    }
+    const timer = window.setTimeout(() => setConfirmClear(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
+
+  const toggleTool = (nextTool: Exclude<InkActiveTool, 'off'>): void => {
+    onToolChange(tool === nextTool ? 'off' : nextTool);
+  };
+
+  const activeColorPresets =
+    tool === 'highlighter' ? HIGHLIGHTER_COLOR_PRESETS : PEN_COLOR_PRESETS;
+  const activeColor = tool === 'highlighter' ? highlighterColor : penColor;
+  const handleSelectColor = (hex: string): void => {
+    if (tool === 'highlighter') {
+      onHighlighterColorChange(hex);
+    } else {
+      onPenColorChange(hex);
+      if (tool === 'off' || tool === 'eraser' || tool === 'lasso') {
+        onToolChange('pen');
+      }
+    }
+  };
+
+  const handleClearClick = (): void => {
+    if (pageStrokeCount <= 0) {
+      return;
+    }
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    setConfirmClear(false);
+    onClearPage();
+  };
+
+  const showStyleRow = tool === 'pen' || tool === 'highlighter';
+  const activeToolLabel =
+    tool === 'pen'
+      ? '钢笔'
+      : tool === 'highlighter'
+        ? '荧光笔'
+        : tool === 'eraser'
+          ? '橡皮'
+          : tool === 'lasso'
+            ? '套索'
+            : '手写';
+
+  return (
+    <div
+      className={`pl-ink-dock-wrap ${isCollapsed ? 'is-collapsed' : 'is-expanded'} ${className ?? ''}`}
+      data-no-canvas-pointer="true"
+      data-no-longpress="true"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {showTouchFallbackHint && inputMode === 'pen_only' && (
+        <div className="pl-ink-fallback-banner" role="status">
+          <button
+            type="button"
+            className="pl-ink-fallback-action"
+            onClick={() => {
+              onInputModeChange('all_pointers');
+              onDismissTouchFallbackHint?.();
+            }}
+          >
+            第三方触控笔无法落笔？点此切为「通用笔 / 手指可写」
+          </button>
+          {onDismissTouchFallbackHint && (
+            <button
+              type="button"
+              className="pl-ink-fallback-close"
+              onClick={onDismissTouchFallbackHint}
+              aria-label="关闭提示"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {isCollapsed ? (
+        <div className="pl-ink-dock-fab-group">
+          <button
+            type="button"
+            className={`pl-ink-dock-fab ${tool !== 'off' ? 'is-active' : ''}`}
+            onClick={() => setCollapsed(false)}
+            title="展开手写批注工具栏"
+            aria-label="展开手写批注工具栏"
+          >
+            <Pen size={15} />
+            <span>{activeToolLabel}</span>
+            {tool !== 'off' && (
+              <span
+                className="pl-ink-fab-swatch"
+                style={{ background: tool === 'highlighter' ? highlighterColor : penColor }}
+              />
+            )}
+            <ChevronUp size={14} />
+          </button>
+          <button
+            type="button"
+            className={`pl-ink-dock-fab is-scratchpad ${scratchpadOpen ? 'is-active' : ''}`}
+            onClick={onToggleScratchpad}
+            title="推公式草稿纸"
+            aria-label="切换推公式草稿纸"
+          >
+            <NotebookPen size={15} />
+            <span>草稿纸</span>
+            {scratchpadStrokeCount > 0 && (
+              <span className="pl-ink-badge">{scratchpadStrokeCount}</span>
+            )}
+          </button>
+        </div>
+      ) : (
+        <div className="pl-ink-dock" role="toolbar" aria-label="手写批注工具栏">
+          <div className="pl-ink-dock-row">
+            <button
+              type="button"
+              className={`pl-ink-dock-btn ${tool === 'pen' ? 'is-active' : ''}`}
+              aria-pressed={tool === 'pen'}
+              onClick={() => toggleTool('pen')}
+              title="钢笔批注（再次点击退出书写）"
+            >
+              <Pen size={15} />
+              <span className="pl-ink-btn-label">钢笔</span>
+            </button>
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn ${tool === 'highlighter' ? 'is-active' : ''}`}
+              aria-pressed={tool === 'highlighter'}
+              onClick={() => toggleTool('highlighter')}
+              title="自由荧光笔（支持水平自动拉直）"
+            >
+              <Highlighter size={15} />
+              <span className="pl-ink-btn-label">荧光笔</span>
+            </button>
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn ${tool === 'eraser' ? 'is-active' : ''}`}
+              aria-pressed={tool === 'eraser'}
+              onClick={() => toggleTool('eraser')}
+              title="笔画橡皮（划过即擦除整笔）"
+            >
+              <Eraser size={15} />
+              <span className="pl-ink-btn-label">橡皮</span>
+            </button>
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn ${tool === 'lasso' ? 'is-active' : ''}`}
+              aria-pressed={tool === 'lasso'}
+              onClick={() => toggleTool('lasso')}
+              title="套索圈选：将论文与手写笔迹一起问 AI、OCR 或记入笔记"
+            >
+              <Lasso size={15} />
+              <span className="pl-ink-btn-label">圈问</span>
+            </button>
+
+            <span className="pl-ink-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              className="pl-ink-dock-btn is-icon-only"
+              disabled={!canUndo}
+              onClick={onUndo}
+              title="撤销上一笔"
+              aria-label="撤销"
+            >
+              <Undo2 size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="pl-ink-dock-btn is-icon-only"
+              disabled={!canRedo}
+              onClick={onRedo}
+              title="重做"
+              aria-label="重做"
+            >
+              <Redo2 size={15} />
+            </button>
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn is-icon-only ${!inkVisible ? 'is-muted-active' : ''}`}
+              aria-pressed={!inkVisible}
+              onClick={onToggleInkVisible}
+              title={inkVisible ? '隐藏全部手写墨迹' : '显示手写墨迹'}
+              aria-label={inkVisible ? '隐藏墨迹' : '显示墨迹'}
+            >
+              {inkVisible ? <Eye size={15} /> : <EyeOff size={15} />}
+            </button>
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn ${confirmClear ? 'is-danger-confirm' : 'is-icon-only'}`}
+              disabled={pageStrokeCount <= 0}
+              onClick={handleClearClick}
+              title={
+                pageStrokeCount > 0
+                  ? confirmClear
+                    ? `再次点击确认清空第 ${currentPageNum} 页的 ${pageStrokeCount} 条笔迹`
+                    : `清空第 ${currentPageNum} 页手写笔迹 (${pageStrokeCount})`
+                  : `第 ${currentPageNum} 页暂无笔迹`
+              }
+              aria-label={confirmClear ? `确认清空第 ${currentPageNum} 页` : '清空本页墨迹'}
+            >
+              <Trash2 size={14} />
+              {confirmClear && (
+                <span className="pl-ink-clear-text">确认清 P.{currentPageNum}?</span>
+              )}
+            </button>
+
+            <span className="pl-ink-divider" aria-hidden="true" />
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn is-mode-pill ${inputMode === 'all_pointers' ? 'is-amber' : ''}`}
+              onClick={() =>
+                onInputModeChange(inputMode === 'pen_only' ? 'all_pointers' : 'pen_only')
+              }
+              title={
+                inputMode === 'pen_only'
+                  ? '当前「笔写指滚」：触控笔书写，手指原生滚动与双指缩放（点击切换为通用笔）'
+                  : '当前「通用笔」：被动电容笔与手指均可书写（点击切回笔写指滚防误触）'
+              }
+            >
+              {inputMode === 'pen_only' ? <PenTool size={14} /> : <Hand size={14} />}
+              <span>{inputMode === 'pen_only' ? '笔写指滚' : '通用笔'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`pl-ink-dock-btn is-scratchpad-btn ${scratchpadOpen ? 'is-active' : ''}`}
+              aria-pressed={scratchpadOpen}
+              onClick={onToggleScratchpad}
+              title={`打开/关闭第 ${currentPageNum} 页推公式草稿纸`}
+            >
+              <NotebookPen size={14} />
+              <span>草稿纸</span>
+              {scratchpadStrokeCount > 0 && (
+                <span className="pl-ink-badge">{scratchpadStrokeCount}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="pl-ink-dock-btn is-icon-only"
+              onClick={() => setCollapsed(true)}
+              title="折叠手写工具栏"
+              aria-label="折叠手写工具栏"
+            >
+              <ChevronDown size={15} />
+            </button>
+          </div>
+
+          {showStyleRow && (
+            <div className="pl-ink-dock-subrow">
+              <div className="pl-ink-palette" role="radiogroup" aria-label="墨水颜色">
+                {activeColorPresets.map((preset) => (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    role="radio"
+                    aria-checked={activeColor.toLowerCase() === preset.hex.toLowerCase()}
+                    className={`pl-ink-color-dot ${
+                      activeColor.toLowerCase() === preset.hex.toLowerCase() ? 'is-selected' : ''
+                    } ${tool === 'highlighter' ? 'is-highlighter' : ''}`}
+                    style={{ '--pl-swatch': preset.hex } as React.CSSProperties}
+                    onClick={() => handleSelectColor(preset.hex)}
+                    title={preset.label}
+                    aria-label={preset.label}
+                  />
+                ))}
+              </div>
+
+              <span className="pl-ink-divider" aria-hidden="true" />
+
+              <div className="pl-ink-widths" role="radiogroup" aria-label="笔迹粗细">
+                {INK_WIDTH_PRESETS.map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={widthPreset === preset.key}
+                    className={`pl-ink-width-btn ${widthPreset === preset.key ? 'is-selected' : ''}`}
+                    onClick={() => onWidthPresetChange(preset.key)}
+                    title={`粗细：${preset.label}`}
+                    aria-label={`粗细 ${preset.label}`}
+                  >
+                    <span
+                      className="pl-ink-width-dot"
+                      style={{ width: preset.dotPx, height: preset.dotPx }}
+                    />
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {tool === 'highlighter' && (
+                <>
+                  <span className="pl-ink-divider" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`pl-ink-chip-btn ${straightenHighlighter ? 'is-active' : ''}`}
+                    aria-pressed={straightenHighlighter}
+                    onClick={() => onStraightenHighlighterChange(!straightenHighlighter)}
+                    title="水平划过时自动拉直为整齐荧光条"
+                  >
+                    <Ruler size={13} />
+                    <span>拉直</span>
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                className="pl-ink-exit-btn"
+                onClick={() => onToolChange('off')}
+                title="退出书写，恢复点击选中与长按速记"
+              >
+                完成
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

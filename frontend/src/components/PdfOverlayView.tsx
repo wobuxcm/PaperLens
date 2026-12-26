@@ -7,6 +7,9 @@ import type {
   HighlightItem,
   HighlightPatchInput,
   Hit,
+  InkLayer,
+  InkStrokeCreateInput,
+  InkStrokeItem,
 } from '../research/api';
 import {
   HIGHLIGHT_COLORS,
@@ -56,9 +59,23 @@ import type {
 } from '../types/paper';
 import { PdfReferenceLayer, type ReferenceEvents } from './PdfReferenceLayer';
 import { WordGlossBar } from './WordGlossBar';
+import {
+  InkPageOverlay,
+  type InkActiveTool,
+  type InkInputMode,
+  type InkLassoActionPayload,
+  type InkLassoActionType,
+} from './InkPageOverlay';
+import {
+  InkFloatingToolbar,
+  resolveInkStrokeStyle,
+  type InkWidthPreset,
+} from './InkFloatingToolbar';
+import { PageScratchpadPanel } from './PageScratchpadPanel';
 import { scrollTarget } from '../utils/scrollTarget';
 import { applyTouchSpotlightOffset } from '../utils/spotlightOffset';
 import { computePdfHorizontalCrop, type PageCropBox } from '../utils/bilingualSync';
+import { LongPressRing, useLongPress } from '../utils/useLongPress';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 const localPdfResources = {
@@ -106,6 +123,43 @@ interface PdfOverlayViewProps {
   onAppendHighlightToNote?: (highlight: HighlightItem) => void;
   cropMargins?: boolean;
   onToggleCropMargins?: () => void;
+  inkStrokes?: InkStrokeItem[];
+  inkTool?: InkActiveTool;
+  inkPenColor?: string;
+  inkHighlighterColor?: string;
+  inkWidthPreset?: InkWidthPreset;
+  inkInputMode?: InkInputMode;
+  inkStraightenHighlighter?: boolean;
+  inkVisible?: boolean;
+  inkToolbarCollapsed?: boolean;
+  scratchpadOpen?: boolean;
+  canUndoInk?: boolean;
+  canRedoInk?: boolean;
+  showInkTouchFallbackHint?: boolean;
+  onInkToolChange?: (tool: InkActiveTool) => void;
+  onInkPenColorChange?: (color: string) => void;
+  onInkHighlighterColorChange?: (color: string) => void;
+  onInkWidthPresetChange?: (preset: InkWidthPreset) => void;
+  onInkInputModeChange?: (mode: InkInputMode) => void;
+  onInkStraightenHighlighterChange?: (enabled: boolean) => void;
+  onToggleInkVisible?: () => void;
+  onInkToolbarCollapsedChange?: (collapsed: boolean) => void;
+  onToggleScratchpad?: () => void;
+  onSetScratchpadOpen?: (open: boolean) => void;
+  onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
+  onDeleteInkStroke?: (strokeId: string) => void;
+  onClearInkPage?: (pageNum: number, layer: InkLayer) => void;
+  onUndoInk?: () => void;
+  onRedoInk?: () => void;
+  onLassoAction?: (
+    action: InkLassoActionType,
+    payload: InkLassoActionPayload,
+    extractedText?: string,
+  ) => void;
+  onAskScratchpad?: (pageNum: number, dataUrl: string) => void;
+  onSaveScratchpadToNote?: (pageNum: number, dataUrl: string) => void;
+  onInkTouchFallbackHint?: () => void;
+  onDismissInkTouchFallbackHint?: () => void;
 }
 
 interface OverlayBlockData {
@@ -119,6 +173,7 @@ interface OverlayBlockData {
 }
 
 interface PdfPageLayerProps {
+  paperId: string;
   referenceEvents: ReferenceEvents;
   references?: PaperReferencesResponse | null;
   pageNum: number;
@@ -155,6 +210,18 @@ interface PdfPageLayerProps {
   highlightPreviewColor: HighlightColor;
   highlightInteractive: boolean;
   onSelectHighlight: (highlight: HighlightItem, anchorRect: DOMRect) => void;
+  pageInkStrokes: InkStrokeItem[];
+  inkTool: InkActiveTool;
+  inkColor: string;
+  inkWidth: number;
+  inkOpacity: number;
+  inkInputMode: InkInputMode;
+  inkStraightenHighlighter: boolean;
+  inkVisible: boolean;
+  onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
+  onDeleteInkStroke?: (strokeId: string) => void;
+  onLassoAction?: (action: InkLassoActionType, payload: InkLassoActionPayload) => void;
+  onInkTouchFallbackHint?: () => void;
 }
 
 const PDF_SCRATCHED_WORDS_PREFIX = 'paperlens_pdf_scratched_words_v1_';
@@ -813,6 +880,7 @@ function isRenderCancelledError(err: unknown): boolean {
 }
 
 const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
+  paperId,
   pageNum,
   references,
   referenceEvents,
@@ -849,6 +917,18 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
   highlightPreviewColor,
   highlightInteractive,
   onSelectHighlight,
+  pageInkStrokes,
+  inkTool,
+  inkColor,
+  inkWidth,
+  inkOpacity,
+  inkInputMode,
+  inkStraightenHighlighter,
+  inkVisible,
+  onCommitInkStroke,
+  onDeleteInkStroke,
+  onLassoAction,
+  onInkTouchFallbackHint,
 }) => {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1117,7 +1197,9 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
               })}
             </div>
 
-            {nearby && references && <PdfReferenceLayer index={references} page={pageNum} events={referenceEvents}/>}
+            {nearby && references && !(inkVisible && inkTool !== 'off') && (
+              <PdfReferenceLayer index={references} page={pageNum} events={referenceEvents} />
+            )}
 
             {/* Highlight Annotation Overlay Layer */}
             <PdfHighlightOverlay
@@ -1129,6 +1211,28 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
               interactive={highlightInteractive}
               onSelectHighlight={onSelectHighlight}
             />
+
+            {/* Freehand Ink Layer (shared layer="pdf" strokes with View C) */}
+            {onCommitInkStroke && onDeleteInkStroke && (
+              <InkPageOverlay
+                paperId={paperId}
+                pageNum={pageNum}
+                layer="pdf"
+                strokes={pageInkStrokes}
+                tool={inkTool}
+                color={inkColor}
+                width={inkWidth}
+                opacity={inkOpacity}
+                inputMode={inkInputMode}
+                straightenHighlighter={inkStraightenHighlighter}
+                visible={inkVisible}
+                sourceCanvasRef={origCanvasRef}
+                onCommitStroke={onCommitInkStroke}
+                onDeleteStroke={onDeleteInkStroke}
+                onLassoAction={onLassoAction}
+                onTouchFallbackHint={onInkTouchFallbackHint}
+              />
+            )}
           </div>
         </div>
 
@@ -1244,6 +1348,39 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   onAppendHighlightToNote,
   cropMargins,
   onToggleCropMargins,
+  inkStrokes = [],
+  inkTool = 'off',
+  inkPenColor = '#1e293b',
+  inkHighlighterColor = '#facc15',
+  inkWidthPreset = 'medium',
+  inkInputMode = 'pen_only',
+  inkStraightenHighlighter = true,
+  inkVisible = true,
+  inkToolbarCollapsed = false,
+  scratchpadOpen = false,
+  canUndoInk = false,
+  canRedoInk = false,
+  showInkTouchFallbackHint = false,
+  onInkToolChange,
+  onInkPenColorChange,
+  onInkHighlighterColorChange,
+  onInkWidthPresetChange,
+  onInkInputModeChange,
+  onInkStraightenHighlighterChange,
+  onToggleInkVisible,
+  onInkToolbarCollapsedChange,
+  onToggleScratchpad,
+  onSetScratchpadOpen,
+  onCommitInkStroke,
+  onDeleteInkStroke,
+  onClearInkPage,
+  onUndoInk,
+  onRedoInk,
+  onLassoAction,
+  onAskScratchpad,
+  onSaveScratchpadToNote,
+  onInkTouchFallbackHint,
+  onDismissInkTouchFallbackHint,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const mountedVeilRingRef = useRef<HTMLDivElement | null>(null);
@@ -1298,6 +1435,12 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   highlightBrushActiveRef.current = highlightBrushActive;
   const highlightDragRef = useRef(highlightDrag);
   highlightDragRef.current = highlightDrag;
+  const isInkActive = inkTool !== 'off';
+  const inkToolRef = useRef<InkActiveTool>(inkTool);
+  inkToolRef.current = inkTool;
+  const prevInkToolRef = useRef<InkActiveTool>(inkTool);
+  const prevModeRef = useRef<ReadingMode>(mode);
+  const longPressTriggeredRef = useRef(false);
   const refsDrawerWrapRef = useRef<HTMLDivElement | null>(null);
   const refsDrawerPanelRef = useRef<HTMLDivElement | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
@@ -2569,28 +2712,102 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     [onRequestGloss],
   );
 
-  // Exit highlight brush automatically when user switches away from browse mode
+  // Exit highlight brush automatically when user switches away from browse mode,
+  // and enforce strict mutual exclusion between inkTool, highlightBrushActive, and spotlight/scratch/gloss modes.
   useEffect(() => {
-    if (mode !== 'browse' && highlightBrushActive) {
-      setHighlightBrushActive(false);
-      setHighlightDrag(null);
-    }
-  }, [mode, highlightBrushActive]);
+    const prevInk = prevInkToolRef.current;
+    const prevMode = prevModeRef.current;
+    prevInkToolRef.current = inkTool;
+    prevModeRef.current = mode;
 
-  // Escape exits highlight brush mode
+    if (inkTool !== 'off' && (prevInk === 'off' || (prevMode === mode && mode !== 'browse'))) {
+      if (highlightBrushActiveRef.current) {
+        setHighlightBrushActive(false);
+        setHighlightDrag(null);
+      }
+      setActiveHighlightId(null);
+      setActiveHighlightAnchor(null);
+      if (mode !== 'browse') {
+        onModeChange('browse');
+        clearSpotlightMasks();
+      }
+      return;
+    }
+
+    if (mode !== 'browse') {
+      if (highlightBrushActiveRef.current) {
+        setHighlightBrushActive(false);
+        setHighlightDrag(null);
+      }
+      if (prevMode === 'browse' && inkTool !== 'off') {
+        onInkToolChange?.('off');
+      }
+    }
+  }, [mode, inkTool, onModeChange, onInkToolChange, clearSpotlightMasks]);
+
+  // Escape exits active ink tool or highlight brush mode
   useEffect(() => {
-    if (!highlightBrushActive) {
+    if (!highlightBrushActive && inkTool === 'off') {
       return;
     }
     const onEsc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
+      if (e.key !== 'Escape' || e.defaultPrevented) {
+        return;
+      }
+      if (
+        document.querySelector(
+          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .quick-note-popover, .pl-ink-lasso-popover',
+        )
+      ) {
+        return;
+      }
+      if (inkTool !== 'off') {
+        onInkToolChange?.('off');
+        return;
+      }
+      if (highlightBrushActive) {
         setHighlightBrushActive(false);
         setHighlightDrag(null);
       }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [highlightBrushActive]);
+  }, [highlightBrushActive, inkTool, onInkToolChange]);
+
+  const activeInkStyle = useMemo(
+    () =>
+      resolveInkStrokeStyle(
+        inkTool === 'highlighter' ? 'highlighter' : 'pen',
+        inkPenColor,
+        inkHighlighterColor,
+        inkWidthPreset,
+      ),
+    [inkTool, inkPenColor, inkHighlighterColor, inkWidthPreset],
+  );
+
+  const pdfInkByPage = useMemo(() => {
+    const map = new Map<number, InkStrokeItem[]>();
+    for (const stroke of inkStrokes) {
+      if (stroke.layer !== 'pdf') {
+        continue;
+      }
+      const list = map.get(stroke.page_num);
+      if (list) {
+        list.push(stroke);
+      } else {
+        map.set(stroke.page_num, [stroke]);
+      }
+    }
+    return map;
+  }, [inkStrokes]);
+
+  const currentPagePdfStrokeCount = (pdfInkByPage.get(currentVisiblePage) ?? []).length;
+  const currentPageScratchpadStrokeCount = useMemo(
+    () =>
+      inkStrokes.filter((s) => s.layer === 'scratchpad' && s.page_num === currentVisiblePage)
+        .length,
+    [inkStrokes, currentVisiblePage],
+  );
 
   // Group highlights by page for O(1) lookup per page layer
   const safeHighlights = highlights ?? [];
@@ -2715,16 +2932,142 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   const handleToggleHighlightBrush = useCallback((): void => {
     setHighlightBrushActive((prev) => {
       const next = !prev;
-      if (next && modeRef.current !== 'browse') {
-        onModeChange('browse');
-        clearSpotlightMasks();
-      }
-      if (!next) {
+      if (next) {
+        onInkToolChange?.('off');
+        if (modeRef.current !== 'browse') {
+          onModeChange('browse');
+          clearSpotlightMasks();
+        }
+      } else {
         setHighlightDrag(null);
       }
       return next;
     });
-  }, [onModeChange, clearSpotlightMasks]);
+  }, [onInkToolChange, onModeChange, clearSpotlightMasks]);
+
+  const handlePdfLassoAction = useCallback(
+    (action: InkLassoActionType, payload: InkLassoActionPayload): void => {
+      if (!onLassoAction) {
+        return;
+      }
+      const { quoteText } = extractHighlightQuoteAndBlock(payload.pageNum, payload.bbox);
+      onLassoAction(action, payload, quoteText);
+    },
+    [extractHighlightQuoteAndBlock, onLassoAction],
+  );
+
+  const resolveQuickNoteAt = useCallback(
+    (target: EventTarget | null, clientX: number, clientY: number): QuickNoteDraft | null => {
+      const stage = target instanceof Element ? target.closest('.pdf-page-stage') : null;
+      if (stage && references) {
+        const page = Number(stage.closest('[data-pdf-page-num]')?.getAttribute('data-pdf-page-num'));
+        const bounds = stage.getBoundingClientRect();
+        if (bounds.width > 0 && bounds.height > 0) {
+          const x = (clientX - bounds.left) / bounds.width;
+          const y = (clientY - bounds.top) / bounds.height;
+          const eq = references.equations.find(
+            (q) =>
+              q.page_num === page &&
+              q.bbox &&
+              q.bbox[0] <= x &&
+              x <= q.bbox[2] &&
+              q.bbox[1] <= y &&
+              y <= q.bbox[3],
+          );
+          if (eq && !isInteractiveTarget(target)) {
+            return { x: clientX, y: clientY, pageNum: page, equation: eq, sourceText: eq.text };
+          }
+        }
+      }
+      if (isInteractiveTarget(target)) {
+        return null;
+      }
+      const blockId = findBlockIdFromTarget(target);
+      let matchedBlock: OverlayBlockData | null = blockId
+        ? overlayBlockMapRef.current.get(blockId) ?? null
+        : null;
+
+      let fallbackPageNum: number | null = null;
+      if (!matchedBlock && target instanceof Element) {
+        const pageShell = target.closest('[data-pdf-page-num]');
+        const rawPage = pageShell?.getAttribute('data-pdf-page-num');
+        if (rawPage) {
+          const parsedPage = Number(rawPage);
+          if (Number.isFinite(parsedPage) && parsedPage >= 1) {
+            fallbackPageNum = parsedPage;
+            const pageBlocks = overlayBlocksByPage.get(parsedPage) ?? [];
+            let bestDistSq = 48 * 48;
+            for (const candidate of pageBlocks) {
+              const el = blockElsRef.current.get(candidate.block.id);
+              if (!el) {
+                continue;
+              }
+              const r = el.getBoundingClientRect();
+              const dSq = squaredDistToBox(clientX, clientY, r.left, r.top, r.right, r.bottom);
+              if (dSq <= bestDistSq) {
+                bestDistSq = dSq;
+                matchedBlock = candidate;
+              }
+            }
+          }
+        }
+      }
+
+      if (matchedBlock) {
+        const sourceText =
+          matchedBlock.sentences.map((s) => s.source_text).join(' ').trim() ||
+          matchedBlock.block.source_text.trim();
+        const translatedText = matchedBlock.sentences
+          .map((s) => s.translated_text ?? '')
+          .map((t) => t.trim())
+          .filter((t) => t.length > 0)
+          .join(' ');
+        return {
+          x: clientX,
+          y: clientY,
+          pageNum: matchedBlock.block.page_num,
+          blockId: matchedBlock.block.id,
+          sourceText,
+          translatedText: translatedText || undefined,
+          seqId: matchedBlock.sentences[0]?.seq_id,
+        };
+      }
+
+      if (fallbackPageNum !== null) {
+        return {
+          x: clientX,
+          y: clientY,
+          pageNum: fallbackPageNum,
+          sourceText: '',
+        };
+      }
+      return null;
+    },
+    [references, overlayBlocksByPage],
+  );
+
+  const longPress = useLongPress({
+    disabled:
+      isInkActive ||
+      highlightBrushActive ||
+      isDraggingGloss ||
+      mode === 'spotlight' ||
+      mode === 'scratch',
+    onTrigger: ({ clientX, clientY, target }) => {
+      const draft = resolveQuickNoteAt(target, clientX, clientY);
+      if (!draft) {
+        return;
+      }
+      longPressTriggeredRef.current = true;
+      pointerDownRef.current.active = false;
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+        lastClickPosRef.current = null;
+      }
+      onOpenQuickNote(draft);
+    },
+  });
 
   const handleSelectHighlight = useCallback(
     (highlight: HighlightItem, anchorRect: DOMRect): void => {
@@ -2735,9 +3078,13 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (inkToolRef.current !== 'off') {
+      return;
+    }
     if (e.button !== 0 || isInteractiveTarget(e.target)) {
       return;
     }
+    longPressTriggeredRef.current = false;
     if (highlightBrushActiveRef.current) {
       const stage = e.target instanceof Element ? e.target.closest('.pdf-page-stage') : null;
       const pageShell = stage?.closest('[data-pdf-page-num]');
@@ -2755,6 +3102,9 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
         }
       }
       return;
+    }
+    if (modeRef.current !== 'spotlight' && modeRef.current !== 'scratch') {
+      longPress.start(e);
     }
     const startBlockId = findBlockIdFromTarget(e.target);
     pointerDownRef.current = {
@@ -2787,6 +3137,9 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (inkToolRef.current !== 'off') {
+      return;
+    }
     if (highlightBrushActiveRef.current) {
       const drag = highlightDragRef.current;
       if (!drag) {
@@ -2864,6 +3217,14 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (inkToolRef.current !== 'off') {
+      return;
+    }
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      pointerDownRef.current.active = false;
+      return;
+    }
     if (highlightBrushActiveRef.current && highlightDragRef.current) {
       e.stopPropagation();
       const drag = highlightDragRef.current;
@@ -3073,94 +3434,15 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
-    const stage = e.target instanceof Element ? e.target.closest('.pdf-page-stage') : null;
-    if (stage && references) {
-      const page = Number(stage.closest('[data-pdf-page-num]')?.getAttribute('data-pdf-page-num'));
-      const bounds = stage.getBoundingClientRect();
-      if (bounds.width > 0 && bounds.height > 0) {
-        const x = (e.clientX - bounds.left) / bounds.width;
-        const y = (e.clientY - bounds.top) / bounds.height;
-        const eq = references.equations.find(
-          (q) =>
-            q.page_num === page &&
-            q.bbox &&
-            q.bbox[0] <= x &&
-            x <= q.bbox[2] &&
-            q.bbox[1] <= y &&
-            y <= q.bbox[3],
-        );
-        if (eq && !isInteractiveTarget(e.target)) {
-          e.preventDefault();
-          onOpenQuickNote({ x: e.clientX, y: e.clientY, pageNum: page, equation: eq, sourceText: eq.text });
-          return;
-        }
-      }
-    }
-    if (isInteractiveTarget(e.target)) {
+    if (inkToolRef.current !== 'off') {
       return;
     }
-    const blockId = findBlockIdFromTarget(e.target);
-    let matchedBlock: OverlayBlockData | null = blockId
-      ? overlayBlockMapRef.current.get(blockId) ?? null
-      : null;
-
-    let fallbackPageNum: number | null = null;
-    if (!matchedBlock && e.target instanceof Element) {
-      const pageShell = e.target.closest('[data-pdf-page-num]');
-      const rawPage = pageShell?.getAttribute('data-pdf-page-num');
-      if (rawPage) {
-        const parsedPage = Number(rawPage);
-        if (Number.isFinite(parsedPage) && parsedPage >= 1) {
-          fallbackPageNum = parsedPage;
-          const pageBlocks = overlayBlocksByPage.get(parsedPage) ?? [];
-          let bestDistSq = 48 * 48;
-          for (const candidate of pageBlocks) {
-            const el = blockElsRef.current.get(candidate.block.id);
-            if (!el) {
-              continue;
-            }
-            const r = el.getBoundingClientRect();
-            const dSq = squaredDistToBox(e.clientX, e.clientY, r.left, r.top, r.right, r.bottom);
-            if (dSq <= bestDistSq) {
-              bestDistSq = dSq;
-              matchedBlock = candidate;
-            }
-          }
-        }
-      }
-    }
-
-    if (matchedBlock) {
-      e.preventDefault();
-      const sourceText =
-        matchedBlock.sentences.map((s) => s.source_text).join(' ').trim() ||
-        matchedBlock.block.source_text.trim();
-      const translatedText = matchedBlock.sentences
-        .map((s) => s.translated_text ?? '')
-        .map((t) => t.trim())
-        .filter((t) => t.length > 0)
-        .join(' ');
-      onOpenQuickNote({
-        x: e.clientX,
-        y: e.clientY,
-        pageNum: matchedBlock.block.page_num,
-        blockId: matchedBlock.block.id,
-        sourceText,
-        translatedText: translatedText || undefined,
-        seqId: matchedBlock.sentences[0]?.seq_id,
-      });
+    const draft = resolveQuickNoteAt(e.target, e.clientX, e.clientY);
+    if (!draft) {
       return;
     }
-
-    if (fallbackPageNum !== null) {
-      e.preventDefault();
-      onOpenQuickNote({
-        x: e.clientX,
-        y: e.clientY,
-        pageNum: fallbackPageNum,
-        sourceText: '',
-      });
-    }
+    e.preventDefault();
+    onOpenQuickNote(draft);
   };
 
   const adjustZoom = (delta: number): void => {
@@ -3631,6 +3913,9 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           `reading-mode-${mode}`,
           isDraggingGloss ? 'is-dragging-gloss' : '',
           highlightBrushActive ? 'is-hl-brush' : '',
+          !isInkActive && !highlightBrushActive && mode !== 'spotlight' && mode !== 'scratch'
+            ? 'pl-longpress-surface'
+            : '',
         ]
           .filter(Boolean)
           .join(' ')}
@@ -3676,6 +3961,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
               return (
                 <PdfPageLayer
                   key={`${paper.id}-p-${pageNum}`}
+                  paperId={paper.id}
                   pageNum={pageNum}
                   originalPdf={originalPdf}
                   referenceEvents={referenceEvents}
@@ -3722,8 +4008,20 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
                       : null
                   }
                   highlightPreviewColor={highlightColor}
-                  highlightInteractive={!highlightBrushActive && mode === 'browse'}
+                  highlightInteractive={!highlightBrushActive && mode === 'browse' && !isInkActive}
                   onSelectHighlight={handleSelectHighlight}
+                  pageInkStrokes={pdfInkByPage.get(pageNum) ?? []}
+                  inkTool={inkTool}
+                  inkColor={activeInkStyle.color}
+                  inkWidth={activeInkStyle.width}
+                  inkOpacity={activeInkStyle.opacity}
+                  inkInputMode={inkInputMode}
+                  inkStraightenHighlighter={inkStraightenHighlighter}
+                  inkVisible={inkVisible}
+                  onCommitInkStroke={onCommitInkStroke}
+                  onDeleteInkStroke={onDeleteInkStroke}
+                  onLassoAction={handlePdfLassoAction}
+                  onInkTouchFallbackHint={onInkTouchFallbackHint}
                 />
               );
             })}
@@ -3744,6 +4042,68 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           }}
         />
       )}
+
+      {/* Slide-over Per-Page Scratchpad Drawer in View A */}
+      {scratchpadOpen && onCommitInkStroke && onDeleteInkStroke && (
+        <PageScratchpadPanel
+          variant="drawer"
+          paperId={paper.id}
+          pageNum={currentVisiblePage}
+          strokes={inkStrokes}
+          inputMode={inkInputMode}
+          penColor={inkPenColor}
+          highlighterColor={inkHighlighterColor}
+          widthPreset={inkWidthPreset}
+          straightenHighlighter={inkStraightenHighlighter}
+          canUndo={canUndoInk}
+          canRedo={canRedoInk}
+          onCommitStroke={onCommitInkStroke}
+          onDeleteStroke={onDeleteInkStroke}
+          onClearPage={(p) => onClearInkPage?.(p, 'scratchpad')}
+          onUndo={onUndoInk}
+          onRedo={onRedoInk}
+          onInputModeChange={onInkInputModeChange}
+          onAskScratchpad={(p, dataUrl) => onAskScratchpad?.(p, dataUrl)}
+          onSaveScratchpadToNote={(p, dataUrl) => onSaveScratchpadToNote?.(p, dataUrl)}
+          onClose={() => onSetScratchpadOpen?.(false)}
+        />
+      )}
+
+      {/* Shared Floating Freehand Ink Toolbar */}
+      {onCommitInkStroke && onDeleteInkStroke && onInkToolChange && (
+        <InkFloatingToolbar
+          currentPageNum={currentVisiblePage}
+          pageStrokeCount={currentPagePdfStrokeCount}
+          scratchpadStrokeCount={currentPageScratchpadStrokeCount}
+          tool={inkTool}
+          penColor={inkPenColor}
+          highlighterColor={inkHighlighterColor}
+          widthPreset={inkWidthPreset}
+          inputMode={inkInputMode}
+          straightenHighlighter={inkStraightenHighlighter}
+          inkVisible={inkVisible}
+          scratchpadOpen={scratchpadOpen}
+          canUndo={canUndoInk}
+          canRedo={canRedoInk}
+          collapsed={inkToolbarCollapsed}
+          showTouchFallbackHint={showInkTouchFallbackHint}
+          onToolChange={onInkToolChange}
+          onPenColorChange={(c) => onInkPenColorChange?.(c)}
+          onHighlighterColorChange={(c) => onInkHighlighterColorChange?.(c)}
+          onWidthPresetChange={(w) => onInkWidthPresetChange?.(w)}
+          onInputModeChange={(m) => onInkInputModeChange?.(m)}
+          onStraightenHighlighterChange={(v) => onInkStraightenHighlighterChange?.(v)}
+          onToggleInkVisible={() => onToggleInkVisible?.()}
+          onToggleScratchpad={() => onToggleScratchpad?.()}
+          onUndo={() => onUndoInk?.()}
+          onRedo={() => onRedoInk?.()}
+          onClearPage={() => onClearInkPage?.(currentVisiblePage, 'pdf')}
+          onCollapsedChange={onInkToolbarCollapsedChange}
+          onDismissTouchFallbackHint={onDismissInkTouchFallbackHint}
+        />
+      )}
+
+      <LongPressRing state={longPress.ring} />
     </div>
   );
 };

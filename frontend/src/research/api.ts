@@ -9,6 +9,7 @@ export interface ToolTarget {
   draft?: QuickNoteDraft;
   definition?: boolean;
   box?: Box;
+  annotatedImageUrl?: string;
 }
 export type Jump = (paperId: string, page: number, seqId?: string, blockId?: string) => void;
 export type SaveCard = (page: number, thought: string, source: string, method?: boolean) => Promise<boolean>;
@@ -78,6 +79,39 @@ export interface HighlightPatchInput {
   color?: HighlightColor;
   note_text?: string;
 }
+
+export type InkLayer = 'pdf' | 'scratchpad';
+export type InkTool = 'pen' | 'highlighter';
+export type InkPoint = [number, number, number];
+export interface InkStrokeItem {
+  id: string;
+  paper_id: string;
+  page_num: number;
+  layer: InkLayer;
+  tool: InkTool;
+  color: string;
+  width: number;
+  opacity: number;
+  points: InkPoint[];
+  bbox: Box;
+  created_at: string;
+}
+export interface InkStrokeCreateInput {
+  id?: string;
+  page_num: number;
+  layer: InkLayer;
+  tool: InkTool;
+  color: string;
+  width: number;
+  opacity: number;
+  points: InkPoint[];
+  bbox: Box;
+}
+export interface InkStrokeBulkDeleteInput {
+  stroke_ids?: string[];
+  page_num?: number;
+  layer?: InkLayer;
+}
 export interface SeminarSection {
   key: string;
   title: string;
@@ -140,6 +174,7 @@ export const postHits = (id: string, hits: Hit[]) => json(base(id) + '/vocabular
 export const ask = (id: string, data: ModelConfig & {
   question: string; page_num: number; excerpt: string; seq_id?: string; mode: 'ask' | 'definition'; use_ai: boolean;
   image_bbox?: Box;
+  image_data_url?: string;
 }) => json<Answer>(base(id) + '/ask', data);
 export const compare = (ids: string[], config: ModelConfig | null) =>
   json<Comparison>('/api/compare', { paper_ids: ids, use_ai: Boolean(config), ...config });
@@ -158,6 +193,37 @@ export const patchHighlight = (id: string, hlId: string, body: HighlightPatchInp
   json<HighlightItem>(base(id) + '/highlights/' + encodeURIComponent(hlId), body, 'PATCH');
 export const deleteHighlight = (id: string, hlId: string) =>
   requestJson<{ ok: boolean }>(base(id) + '/highlights/' + encodeURIComponent(hlId), { method: 'DELETE' });
+export const listInkStrokes = (
+  paperId: string,
+  opts?: { layer?: InkLayer; pageNum?: number },
+): Promise<InkStrokeItem[]> => {
+  const params = new URLSearchParams();
+  if (opts?.layer) {
+    params.set('layer', opts.layer);
+  }
+  if (typeof opts?.pageNum === 'number' && Number.isFinite(opts.pageNum)) {
+    params.set('page_num', String(Math.max(1, Math.round(opts.pageNum))));
+  }
+  const qs = params.toString();
+  return requestJson<InkStrokeItem[]>(`${base(paperId)}/ink${qs ? `?${qs}` : ''}`);
+};
+export const createInkStrokes = (
+  paperId: string,
+  strokes: InkStrokeCreateInput[],
+): Promise<InkStrokeItem[]> =>
+  json<InkStrokeItem[]>(`${base(paperId)}/ink`, { strokes }, 'POST');
+export const deleteInkStroke = (
+  paperId: string,
+  strokeId: string,
+): Promise<{ ok: boolean }> =>
+  requestJson<{ ok: boolean }>(`${base(paperId)}/ink/${encodeURIComponent(strokeId)}`, {
+    method: 'DELETE',
+  });
+export const bulkDeleteInkStrokes = (
+  paperId: string,
+  body: InkStrokeBulkDeleteInput,
+): Promise<{ ok: boolean; deleted: number }> =>
+  json<{ ok: boolean; deleted: number }>(`${base(paperId)}/ink/bulk-delete`, body, 'POST');
 export const generateSeminarBrief = (id: string, body: SeminarBriefRequestInput) =>
   json<SeminarBriefResponse>(base(id) + '/seminar-brief', body, 'POST');
 export const searchLibrary = (

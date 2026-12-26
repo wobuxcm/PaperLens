@@ -14,9 +14,14 @@ from app.parser.pdf_parser import split_sentences
 from app.research_models import (
     GlobalSearchHit, GlobalSearchResponse, GlobalSearchScope,
     HighlightCreate, HighlightItem, HighlightPatch,
+    InkLayer, InkStrokeBulkDelete, InkStrokeCreate, InkStrokeItem,
     LibraryFields, PaperDigestResponse, SaveSupplement, Supplement, VocabularyEdit,
     VocabularyItem, WordHit, WordSource,
 )
+
+
+class InkStrokeConflict(Exception):
+    """Raised when a stroke ID already belongs to a different paper."""
 
 if TYPE_CHECKING:
     from app.storage.db import Database
@@ -69,6 +74,21 @@ CREATE TABLE IF NOT EXISTS paper_digests (
     payload_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS paper_ink_strokes (
+    id TEXT PRIMARY KEY,
+    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    page_num INTEGER NOT NULL,
+    layer TEXT NOT NULL DEFAULT 'pdf',
+    tool TEXT NOT NULL DEFAULT 'pen',
+    color TEXT NOT NULL,
+    width REAL NOT NULL,
+    opacity REAL NOT NULL,
+    points_json TEXT NOT NULL,
+    bbox_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_ink_strokes_paper_page
+    ON paper_ink_strokes(paper_id, layer, page_num, created_at);
 """
 
 
@@ -360,6 +380,183 @@ def delete_highlight(db: Database, paper_id: str, highlight_id: str) -> bool:
             conn.execute(
                 "DELETE FROM paper_highlights WHERE id=? AND paper_id=?",
                 (highlight_id, paper_id),
+            ).rowcount
+        )
+
+
+def _ink_stroke_from_row(row) -> InkStrokeItem:
+    raw_points = json.loads(row["points_json"])
+    raw_bbox = json.loads(row["bbox_json"])
+    return InkStrokeItem(
+        id=row["id"],
+        paper_id=row["paper_id"],
+        page_num=row["page_num"],
+        layer=row["layer"],
+        tool=row["tool"],
+        color=row["color"],
+        width=row["width"],
+        opacity=row["opacity"],
+        points=[(pt[0], pt[1], pt[2]) for pt in raw_points],
+        bbox=(raw_bbox[0], raw_bbox[1], raw_bbox[2], raw_bbox[3]),
+        created_at=row["created_at"],
+    )
+
+
+def list_ink_strokes(
+    db: Database,
+    paper_id: str,
+    layer: InkLayer | None = None,
+    page_num: int | None = None,
+) -> list[InkStrokeItem]:
+    clauses = ["paper_id = ?"]
+    params: list[object] = [paper_id]
+    if layer is not None:
+        clauses.append("layer = ?")
+        params.append(layer)
+    if page_num is not None:
+        clauses.append("page_num = ?")
+        params.append(page_num)
+    where_sql = " AND ".join(clauses)
+    with db.connect() as conn:
+        ensure_tables(conn)
+        rows = conn.execute(
+            f"""
+            SELECT id, paper_id, page_num, layer, tool, color, width, opacity,
+                   points_json, bbox_json, created_at
+            FROM paper_ink_strokes
+            WHERE {where_sql}
+            ORDER BY page_num, created_at, id
+            """,
+            params,
+        ).fetchall()
+    return [_ink_stroke_from_row(r) for r in rows]
+
+
+def create_ink_strokes(
+    db: Database, paper_id: str, strokes: list[InkStrokeCreate]
+) -> list[InkStrokeItem]:
+    now = _now()
+    prepared: list[tuple[str, InkStrokeCreate]] = [
+        (stroke.id or uuid.uuid4().hex, stroke) for stroke in strokes
+    ]
+    candidate_ids = list(dict.fromkeys(sid for sid, _ in prepared))
+    placeholders = ",".join("?" for _ in candidate_ids)
+
+    with db.connect() as conn:
+        ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        paper_row = conn.execute(
+            "SELECT page_count FROM papers WHERE id = ?", (paper_id,)
+        ).fetchone()
+        if paper_row is None:
+            raise LookupError("论文不存在。")
+        page_count = int(paper_row["page_count"])
+        for _, stroke in prepared:
+            if stroke.page_num > page_count:
+                raise ValueError("页码超出论文范围。")
+
+        existing_rows = conn.execute(
+            f"SELECT id, paper_id, created_at FROM paper_ink_strokes WHERE id IN ({placeholders})",
+            candidate_ids,
+        ).fetchall()
+        existing_created_at: dict[str, str] = {}
+        for row in existing_rows:
+            if row["paper_id"] != paper_id:
+                raise InkStrokeConflict("墨迹 ID 已被其他论文占用。")
+            existing_created_at[row["id"]] = row["created_at"]
+
+        saved: dict[str, InkStrokeItem] = {}
+        for stroke_id, stroke in prepared:
+            created_at = existing_created_at.get(stroke_id, now)
+            points_list = [[pt[0], pt[1], pt[2]] for pt in stroke.points]
+            bbox_list = list(stroke.bbox)
+            conn.execute(
+                """
+                INSERT INTO paper_ink_strokes (
+                    id, paper_id, page_num, layer, tool, color, width, opacity,
+                    points_json, bbox_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    page_num = excluded.page_num,
+                    layer = excluded.layer,
+                    tool = excluded.tool,
+                    color = excluded.color,
+                    width = excluded.width,
+                    opacity = excluded.opacity,
+                    points_json = excluded.points_json,
+                    bbox_json = excluded.bbox_json
+                WHERE paper_ink_strokes.paper_id = excluded.paper_id
+                """,
+                (
+                    stroke_id,
+                    paper_id,
+                    stroke.page_num,
+                    stroke.layer,
+                    stroke.tool,
+                    stroke.color,
+                    stroke.width,
+                    stroke.opacity,
+                    json.dumps(points_list),
+                    json.dumps(bbox_list),
+                    created_at,
+                ),
+            )
+            existing_created_at[stroke_id] = created_at
+            saved[stroke_id] = InkStrokeItem(
+                id=stroke_id,
+                paper_id=paper_id,
+                page_num=stroke.page_num,
+                layer=stroke.layer,
+                tool=stroke.tool,
+                color=stroke.color,
+                width=stroke.width,
+                opacity=stroke.opacity,
+                points=list(stroke.points),
+                bbox=stroke.bbox,
+                created_at=created_at,
+            )
+    return list(saved.values())
+
+
+def delete_ink_stroke(db: Database, paper_id: str, stroke_id: str) -> bool:
+    with db.connect() as conn:
+        ensure_tables(conn)
+        return bool(
+            conn.execute(
+                "DELETE FROM paper_ink_strokes WHERE id = ? AND paper_id = ?",
+                (stroke_id, paper_id),
+            ).rowcount
+        )
+
+
+def bulk_delete_ink_strokes(
+    db: Database, paper_id: str, payload: InkStrokeBulkDelete
+) -> int:
+    clauses = ["paper_id = ?"]
+    params: list[object] = [paper_id]
+    if payload.stroke_ids:
+        unique_ids = list(dict.fromkeys(payload.stroke_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        clauses.append(f"id IN ({placeholders})")
+        params.extend(unique_ids)
+    if payload.page_num is not None:
+        clauses.append("page_num = ?")
+        params.append(payload.page_num)
+    if payload.layer is not None:
+        clauses.append("layer = ?")
+        params.append(payload.layer)
+    where_sql = " AND ".join(clauses)
+    with db.connect() as conn:
+        ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        exists = conn.execute(
+            "SELECT 1 FROM papers WHERE id = ?", (paper_id,)
+        ).fetchone()
+        if exists is None:
+            raise LookupError("论文不存在。")
+        return int(
+            conn.execute(
+                f"DELETE FROM paper_ink_strokes WHERE {where_sql}", params
             ).rowcount
         )
 

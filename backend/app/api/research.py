@@ -16,6 +16,8 @@ from app.research_models import (
     Answer, AskRequest, CompareRequest, CompareResponse,
     GlobalSearchResponse, GlobalSearchScope,
     HighlightCreate, HighlightItem, HighlightPatch,
+    InkBulkDeleteResponse, InkLayer, InkStrokeBatchCreate,
+    InkStrokeBulkDelete, InkStrokeItem,
     LibraryFields, ModelOptions, PaperArchiveExportResponse,
     PaperDigestRequest, PaperDigestResponse, PaperSymbolsResponse,
     RecognitionResult, RecognizeRequest, SaveSupplement,
@@ -104,7 +106,7 @@ async def ask(request: Request, paper_id: str, body: AskRequest) -> Answer:
     sentences = await run_in_threadpool(db.body_sentences, paper_id)
     try:
         image = None
-        if body.image_bbox is not None and model is not None:
+        if body.image_data_url is None and body.image_bbox is not None and model is not None:
             record = db.get_paper_record(paper_id)
             if not record or not Path(record["file_path"]).is_file() or body.page_num > paper.page_count:
                 raise HTTPException(404, "无法读取选段所在的原页。")
@@ -205,6 +207,50 @@ def update_highlight(
 def remove_highlight(request: Request, paper_id: str, highlight_id: str) -> OkResponse:
     if not research.delete_highlight(_get_db(request), paper_id, highlight_id):
         raise HTTPException(404, "未找到对应的高亮标注。")
+    return OkResponse()
+
+
+@router.get("/papers/{paper_id}/ink")
+def get_ink_strokes(
+    request: Request,
+    paper_id: str,
+    layer: InkLayer | None = Query(default=None),
+    page_num: int | None = Query(default=None, ge=1),
+) -> list[InkStrokeItem]:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    return research.list_ink_strokes(db, paper_id, layer=layer, page_num=page_num)
+
+
+@router.post("/papers/{paper_id}/ink")
+def add_ink_strokes(
+    request: Request, paper_id: str, body: InkStrokeBatchCreate
+) -> list[InkStrokeItem]:
+    try:
+        return research.create_ink_strokes(_get_db(request), paper_id, body.strokes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, NOT_FOUND) from exc
+    except research.InkStrokeConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/papers/{paper_id}/ink/bulk-delete")
+def bulk_remove_ink_strokes(
+    request: Request, paper_id: str, body: InkStrokeBulkDelete
+) -> InkBulkDeleteResponse:
+    try:
+        deleted = research.bulk_delete_ink_strokes(_get_db(request), paper_id, body)
+    except LookupError as exc:
+        raise HTTPException(404, NOT_FOUND) from exc
+    return InkBulkDeleteResponse(deleted=deleted)
+
+
+@router.delete("/papers/{paper_id}/ink/{stroke_id}")
+def remove_ink_stroke(request: Request, paper_id: str, stroke_id: str) -> OkResponse:
+    if not research.delete_ink_stroke(_get_db(request), paper_id, stroke_id):
+        raise HTTPException(404, "未找到对应的墨迹笔画。")
     return OkResponse()
 
 

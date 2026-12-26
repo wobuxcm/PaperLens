@@ -28,6 +28,7 @@ import { toPinnedReferenceItem } from '../utils/referenceLinks';
 import { SentenceUnit } from './SentenceUnit';
 import { scrollTarget } from '../utils/scrollTarget';
 import { applyTouchSpotlightOffset } from '../utils/spotlightOffset';
+import { LongPressRing, useLongPress } from '../utils/useLongPress';
 
 interface ReflowViewProps {
   paper: PaperSummary | null;
@@ -208,6 +209,7 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
   const [dragSelectedSeqIds, setDragSelectedSeqIds] = useState<Set<string>>(new Set());
   const [isDraggingGloss, setIsDraggingGloss] = useState(false);
   const [zoomedFigure, setZoomedFigure] = useState<{ url: string; caption: string } | null>(null);
+  const longPressTriggeredRef = useRef(false);
 
   const sentenceMap = useMemo(() => {
     const map = new Map<string, SentenceItem>();
@@ -647,10 +649,75 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
     [],
   );
 
+  const resolveQuickNoteFromTarget = useCallback(
+    (target: EventTarget | null, clientX: number, clientY: number): QuickNoteDraft | null => {
+      if (isInteractiveTarget(target)) {
+        return null;
+      }
+      const seqId = findSentenceSeqIdFromTarget(target);
+      if (!seqId) {
+        const el = target instanceof Element ? target.closest('[data-reflow-block-id]') : null;
+        const block = el && blocks.find((b) => b.id === el.getAttribute('data-reflow-block-id'));
+        if (block && block.block_type !== 'figure') {
+          return {
+            x: clientX,
+            y: clientY,
+            pageNum: block.page_num,
+            blockId: block.id,
+            sourceText: block.source_text,
+          };
+        }
+        return null;
+      }
+      const sentence = sentenceMapRef.current.get(seqId);
+      if (!sentence) {
+        return null;
+      }
+      const selection = window.getSelection();
+      const selectedText =
+        selection &&
+        !selection.isCollapsed &&
+        selection.anchorNode &&
+        scrollContainerRef.current?.contains(selection.anchorNode)
+          ? selection.toString().trim()
+          : '';
+      return {
+        x: clientX,
+        y: clientY,
+        pageNum: sentence.page_num,
+        sourceText: selectedText || sentence.source_text,
+        translatedText: sentence.translated_text ?? undefined,
+        seqId: sentence.seq_id,
+      };
+    },
+    [blocks],
+  );
+
+  const longPress = useLongPress<QuickNoteDraft | null>({
+    disabled: mode === 'spotlight' || mode === 'scratch' || isDraggingGloss,
+    onTrigger: ({ clientX, clientY, target, payload }) => {
+      const draft = payload
+        ? { ...payload, x: clientX, y: clientY }
+        : resolveQuickNoteFromTarget(target, clientX, clientY);
+      if (!draft) {
+        return;
+      }
+      longPressTriggeredRef.current = true;
+      pointerDownRef.current.active = false;
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+        clickTimerRef.current = null;
+        lastClickPosRef.current = null;
+      }
+      onOpenQuickNote(draft);
+    },
+  });
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0 || isInteractiveTarget(e.target)) {
       return;
     }
+    longPressTriggeredRef.current = false;
     const startSeqId = findSentenceSeqIdFromTarget(e.target);
     pointerDownRef.current = {
       active: true,
@@ -661,6 +728,10 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
     };
     isDraggingRef.current = false;
     draggedSeqIdsRef.current = new Set();
+
+    if (modeRef.current !== 'spotlight' && modeRef.current !== 'scratch') {
+      longPress.start(e, null);
+    }
 
     // iPad Touch & Apple Pencil: pressing in Mode 1/2 starts sweeping immediately
     if (
@@ -743,6 +814,11 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (longPressTriggeredRef.current) {
+      longPressTriggeredRef.current = false;
+      pointerDownRef.current.active = false;
+      return;
+    }
     const isTouchUp =
       e.pointerType === 'touch' ||
       (pointerDownRef.current.active && pointerDownRef.current.pointerType === 'touch');
@@ -914,35 +990,12 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
   };
 
   const handleCanvasContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
-    if (isInteractiveTarget(e.target)) {
-      return;
-    }
-    const seqId = findSentenceSeqIdFromTarget(e.target);
-    if (!seqId) {
-      const el = e.target instanceof Element ? e.target.closest('[data-reflow-block-id]') : null;
-      const block = el && blocks.find(b => b.id === el.getAttribute('data-reflow-block-id'));
-      if (block && block.block_type !== 'figure') {
-        e.preventDefault();
-        onOpenQuickNote({x:e.clientX, y:e.clientY, pageNum:block.page_num, blockId:block.id, sourceText:block.source_text});
-      }
-      return;
-    }
-    const sentence = sentenceMapRef.current.get(seqId);
-    if (!sentence) {
+    const draft = resolveQuickNoteFromTarget(e.target, e.clientX, e.clientY);
+    if (!draft) {
       return;
     }
     e.preventDefault();
-    const selection = window.getSelection();
-    const selectedText = selection && !selection.isCollapsed && selection.anchorNode &&
-        scrollContainerRef.current?.contains(selection.anchorNode) ? selection.toString().trim() : '';
-    onOpenQuickNote({
-      x: e.clientX,
-      y: e.clientY,
-      pageNum: sentence.page_num,
-      sourceText: selectedText || sentence.source_text,
-      translatedText: sentence.translated_text ?? undefined,
-      seqId: sentence.seq_id,
-    });
+    onOpenQuickNote(draft);
   };
 
   // Group blocks by page and attach sentences per block
@@ -1104,7 +1157,19 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
             </button>
           </div>
         </div>
-        <button type="button" className="pl-eq-image" title="点击放大原式"
+        <button type="button" className="pl-eq-image pl-longpress-surface" title="点击放大原式，长按或右键速记"
+          onPointerDown={e => {
+            if (modeRef.current !== 'spotlight' && modeRef.current !== 'scratch') {
+              longPress.start(e, {
+                x: e.clientX,
+                y: e.clientY,
+                pageNum,
+                sourceText: equation.text,
+                equation,
+                blockId: block.id,
+              });
+            }
+          }}
           onContextMenu={e => { e.preventDefault(); e.stopPropagation(); onOpenQuickNote({
             x:e.clientX, y:e.clientY, pageNum, sourceText:equation.text, equation, blockId:block.id,
           }); }}
@@ -1349,7 +1414,7 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
         </header>
 
         {/* Rendered Paper Blocks grouped by page */}
-        <div className="paper-body">
+        <div className={`paper-body ${mode !== 'spotlight' && mode !== 'scratch' ? 'pl-longpress-surface' : ''}`}>
           {pages.map(({ pageNum, entries }) => (
             <section
               key={`page-${pageNum}`}
@@ -1418,6 +1483,7 @@ export const ReflowView: React.FC<ReflowViewProps> = ({
           </div>
         </div>
       )}
+      <LongPressRing state={longPress.ring} />
     </div>
   );
 };

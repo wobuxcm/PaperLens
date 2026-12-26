@@ -22,13 +22,16 @@ class ResearchModelError(Exception):
 
 
 async def complete(config: ApiConfig, system: str, prompt: str, *, image: bytes | None = None,
-                   max_tokens: int = 1500) -> str:
+                   image_data_url: str | None = None, max_tokens: int = 1500) -> str:
     url = _normalize_completions_url(config.base_url)
     content: str | list[dict] = prompt
-    if image:
+    resolved_image_url = image_data_url
+    if resolved_image_url is None and image:
         encoded = base64.b64encode(image).decode("ascii")
+        resolved_image_url = f"data:image/png;base64,{encoded}"
+    if resolved_image_url:
         content = [{"type": "text", "text": prompt},
-                   {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{encoded}"}}]
+                   {"type": "image_url", "image_url": {"url": resolved_image_url}}]
     payload = {
         "model": config.model, "temperature": 0.1, "max_tokens": max_tokens,
         "messages": [
@@ -42,7 +45,7 @@ async def complete(config: ApiConfig, system: str, prompt: str, *, image: bytes 
         async with httpx.AsyncClient(timeout=httpx.Timeout(100.0, connect=12.0)) as client:
             response = await _post_completion(client, url, {"Authorization": f"Bearer {config.api_key}"}, payload)
             if response.status_code >= 400:
-                hint = "请确认所选模型支持图片输入，并检查模型名与额度。" if image else "请检查 API 地址、密钥、模型与额度。"
+                hint = "请确认所选模型支持图片输入，并检查模型名与额度。" if resolved_image_url else "请检查 API 地址、密钥、模型与额度。"
                 raise ResearchModelError(f"模型服务返回 HTTP {response.status_code}。{hint}")
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") == "length":
@@ -174,7 +177,9 @@ async def answer_question(paper: PaperSummary, sentences: list[SentenceItem], bo
     definition = body.mode == "definition"
     sources = (find_definition(sentences, body.question, body.page_num) if definition
                else relevant_passages(sentences, body))
-    if not sources and (not body.excerpt or definition) and image is None:
+    annotated_image_url = body.image_data_url if (body.use_ai and config is not None) else None
+    has_image = annotated_image_url is not None or image is not None
+    if not sources and (not body.excerpt or definition) and not has_image:
         return Answer(answer="没有找到匹配原文。可尝试缩写、希腊字母或变量原形，扫描页可先进行识别。", sources=[])
     if config is None:
         if not sources:
@@ -190,10 +195,15 @@ async def answer_question(paper: PaperSummary, sentences: list[SentenceItem], bo
         "问题或符号": body.question, "论文": paper.title, "选段页码": body.page_num,
         "选段": body.excerpt[:2200], "证据": [_quote(e) for e in sources],
     }, ensure_ascii=False)
-    response = await complete(config,
+    system_prompt = (
         "你是中文工科论文阅读助手。仅根据给出的论文片段、公式和证据回答。没有依据时直接指出。"
         "区分文中原话与解释，保留符号、量纲和假设。每个关键结论引用给出的 [S编号]，不要编造编号或页码。"
-        "如果附有公式截图，数学表达式以截图为准。需要推导时分步说明，数学使用 $...$ 或 $$...$$。", prompt, image=image)
+        "如果附有公式截图或手写批注/草稿图，数学表达式和手写推导以图片为准。需要推导时分步说明，数学使用 $...$ 或 $$...$$。"
+    )
+    if annotated_image_url is not None:
+        response = await complete(config, system_prompt, prompt, image_data_url=annotated_image_url)
+    else:
+        response = await complete(config, system_prompt, prompt, image=image)
     ids = {e.seq_id for e in sources}
     response = re.sub(r"\[(S\d+)\]", lambda m: m[0] if m[1] in ids else "[未核对的引用]", response)
     return Answer(answer=response, sources=sources, model=config.model)

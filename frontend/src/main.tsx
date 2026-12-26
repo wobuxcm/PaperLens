@@ -8,6 +8,7 @@ import './styles/batch1-refs.css';
 import './styles/research.css';
 import './styles/bilingual-zen.css';
 import './styles/editorial-theme.css';
+import './styles/ink-touch.css';
 
 const initialThemePrefs = loadThemePrefs();
 document.documentElement.dataset.theme = initialThemePrefs.theme;

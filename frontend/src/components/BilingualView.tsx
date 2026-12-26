@@ -20,6 +20,8 @@ import {
   Link2,
   Link2Off,
   Loader2,
+  MessageCircleQuestion,
+  NotebookPen,
   Pencil,
   Pin,
   Rows3,
@@ -37,6 +39,9 @@ import type {
   HighlightCreateInput,
   HighlightItem,
   HighlightPatchInput,
+  InkLayer,
+  InkStrokeCreateInput,
+  InkStrokeItem,
 } from '../research/api';
 import {
   HIGHLIGHT_COLORS,
@@ -85,6 +90,20 @@ import {
 } from '../utils/storage';
 import { PdfReferenceLayer, type ReferenceEvents } from './PdfReferenceLayer';
 import { WordGlossBar } from './WordGlossBar';
+import {
+  InkPageOverlay,
+  type InkActiveTool,
+  type InkInputMode,
+  type InkLassoActionPayload,
+  type InkLassoActionType,
+} from './InkPageOverlay';
+import {
+  InkFloatingToolbar,
+  resolveInkStrokeStyle,
+  type InkWidthPreset,
+} from './InkFloatingToolbar';
+import { PageScratchpadPanel } from './PageScratchpadPanel';
+import { LongPressRing, useLongPress } from '../utils/useLongPress';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -389,6 +408,7 @@ function buildPageDisplayPlan(
 }
 
 interface BilingualPdfPageProps {
+  paperId: string;
   pdfDoc: PDFDocumentProxy;
   pageNum: number;
   scale: number;
@@ -412,6 +432,18 @@ interface BilingualPdfPageProps {
   selectedHighlightId?: string | null;
   onSelectHighlight?: (highlight: HighlightItem, anchorRect: DOMRect) => void;
   onFinishHighlightDrag?: (pageNum: number, rect: Box) => void;
+  pageInkStrokes?: InkStrokeItem[];
+  inkTool?: InkActiveTool;
+  inkColor?: string;
+  inkWidth?: number;
+  inkOpacity?: number;
+  inkInputMode?: InkInputMode;
+  inkStraightenHighlighter?: boolean;
+  inkVisible?: boolean;
+  onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
+  onDeleteInkStroke?: (strokeId: string) => void;
+  onLassoAction?: (action: InkLassoActionType, payload: InkLassoActionPayload) => void;
+  onInkTouchFallbackHint?: () => void;
   registerPageEl: (pageNum: number, el: HTMLDivElement | null) => void;
   registerBlockEl?: (blockId: string, el: HTMLDivElement | null) => void;
   registerSentenceEl?: (seqId: string, el: HTMLDivElement | null) => void;
@@ -419,12 +451,25 @@ interface BilingualPdfPageProps {
   onHoverBlock?: (blockId: string | null) => void;
   onClickBlock?: (blockId: string, pageNum: number) => void;
   onContextMenuBlock?: (e: React.MouseEvent<HTMLDivElement>, item: PdfBlockOverlay) => void;
+  onLongPressBlock?: (e: React.PointerEvent<HTMLDivElement>, item: PdfBlockOverlay) => void;
   onHoverSentence?: (seqId: string | null) => void;
   onClickSentence?: (seqId: string, blockId: string, pageNum: number) => void;
   onContextMenuSentence?: (e: React.MouseEvent<HTMLDivElement>, item: PdfSentenceOverlay) => void;
+  onLongPressSentence?: (e: React.PointerEvent<HTMLDivElement>, item: PdfSentenceOverlay) => void;
+  onLongPressStage?: (
+    e: React.PointerEvent<HTMLDivElement>,
+    pageNum: number,
+    stageEl: HTMLDivElement,
+  ) => void;
+  onContextMenuStage?: (
+    e: React.MouseEvent<HTMLDivElement>,
+    pageNum: number,
+    stageEl: HTMLDivElement,
+  ) => void;
 }
 
 const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
+  paperId,
   pdfDoc,
   pageNum,
   scale,
@@ -448,6 +493,18 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
   selectedHighlightId = null,
   onSelectHighlight,
   onFinishHighlightDrag,
+  pageInkStrokes = [],
+  inkTool = 'off',
+  inkColor = '#1e293b',
+  inkWidth = 0.0036,
+  inkOpacity = 1,
+  inkInputMode = 'pen_only',
+  inkStraightenHighlighter = true,
+  inkVisible = true,
+  onCommitInkStroke,
+  onDeleteInkStroke,
+  onLassoAction,
+  onInkTouchFallbackHint,
   registerPageEl,
   registerBlockEl,
   registerSentenceEl,
@@ -455,9 +512,13 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
   onHoverBlock,
   onClickBlock,
   onContextMenuBlock,
+  onLongPressBlock,
   onHoverSentence,
   onClickSentence,
   onContextMenuSentence,
+  onLongPressSentence,
+  onLongPressStage,
+  onContextMenuStage,
 }) => {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -598,6 +659,8 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
       ]
     : null;
   const isDrawingEnabled = paneKind === 'original' && highlightDrawMode;
+  const isInkInteractive = paneKind === 'original' && inkVisible && inkTool !== 'off';
+  const suppressOverlayPointer = isDrawingEnabled || isInkInteractive;
 
   const fullWidth = Math.max(120, Math.floor(pageSize.width * scale));
   const fullHeight = Math.max(160, Math.floor(pageSize.height * scale));
@@ -706,17 +769,36 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
       >
         <div
           ref={stageRef}
-          className={`bi-pdf-page-stage ${isDrawingEnabled ? 'is-hl-draw is-hl-draw-mode' : ''}`}
+          className={[
+            'bi-pdf-page-stage',
+            isDrawingEnabled ? 'is-hl-draw is-hl-draw-mode' : '',
+            paneKind === 'original' && !suppressOverlayPointer ? 'pl-longpress-surface' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
           style={{
             width: fullWidth,
             height: fullHeight,
             transform: cropOffsetX > 0 ? `translateX(-${cropOffsetX}px)` : undefined,
             touchAction: isDrawingEnabled ? 'none' : undefined,
           }}
-          onPointerDown={isDrawingEnabled ? handleStagePointerDown : undefined}
+          onPointerDown={(e) => {
+            if (isDrawingEnabled) {
+              handleStagePointerDown(e);
+              return;
+            }
+            if (paneKind === 'original' && !isInkInteractive && stageRef.current) {
+              onLongPressStage?.(e, pageNum, stageRef.current);
+            }
+          }}
           onPointerMove={isDrawingEnabled ? handleStagePointerMove : undefined}
           onPointerUp={isDrawingEnabled ? handleStagePointerUp : undefined}
           onPointerCancel={isDrawingEnabled ? handleStagePointerCancel : undefined}
+          onContextMenu={(e) => {
+            if (paneKind === 'original' && !suppressOverlayPointer && stageRef.current) {
+              onContextMenuStage?.(e, pageNum, stageRef.current);
+            }
+          }}
         >
         <canvas
           ref={canvasRef}
@@ -727,7 +809,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
         {paneKind === 'original' && sentenceOverlays.length > 0 && (
           <div
             className="bi-pdf-hit-layer"
-            style={isDrawingEnabled ? { pointerEvents: 'none' } : undefined}
+            style={suppressOverlayPointer ? { pointerEvents: 'none' } : undefined}
           >
             {sentenceOverlays.map((item) => {
               const seqId = item.sentence.seq_id;
@@ -744,6 +826,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
                     ref={rectIdx === 0 ? (el) => registerSentenceEl?.(seqId, el) : undefined}
                     className={[
                       'bi-pdf-sentence-rect',
+                      !suppressOverlayPointer ? 'pl-longpress-surface' : '',
                       isHovered ? 'is-cross-hover' : '',
                       isActive ? 'is-cross-active' : '',
                       isPulsing ? 'pdf-sentence-locate-pulse' : '',
@@ -759,16 +842,21 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
                       height: `${(height * 100).toFixed(3)}%`,
                     }}
                     onMouseEnter={() => {
-                      if (!isDrawingEnabled) onHoverSentence?.(seqId);
+                      if (!suppressOverlayPointer) onHoverSentence?.(seqId);
                     }}
                     onMouseLeave={() => {
-                      if (!isDrawingEnabled) onHoverSentence?.(null);
+                      if (!suppressOverlayPointer) onHoverSentence?.(null);
+                    }}
+                    onPointerDown={(e) => {
+                      if (!suppressOverlayPointer) {
+                        onLongPressSentence?.(e, item);
+                      }
                     }}
                     onClick={() => {
-                      if (!isDrawingEnabled) onClickSentence?.(seqId, item.blockId, pageNum);
+                      if (!suppressOverlayPointer) onClickSentence?.(seqId, item.blockId, pageNum);
                     }}
                     onContextMenu={(e) => {
-                      if (!isDrawingEnabled) onContextMenuSentence?.(e, item);
+                      if (!suppressOverlayPointer) onContextMenuSentence?.(e, item);
                     }}
                   />
                 );
@@ -780,7 +868,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
         {paneKind === 'original' && sentenceOverlays.length === 0 && overlayBlocks.length > 0 && (
           <div
             className="bi-pdf-hit-layer"
-            style={isDrawingEnabled ? { pointerEvents: 'none' } : undefined}
+            style={suppressOverlayPointer ? { pointerEvents: 'none' } : undefined}
           >
             {overlayBlocks.map((item) => {
               const isHovered = hoveredBlockId === item.block.id;
@@ -792,6 +880,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
                   ref={(el) => registerBlockEl?.(item.block.id, el)}
                   className={[
                     'bi-pdf-block-hitbox',
+                    !suppressOverlayPointer ? 'pl-longpress-surface' : '',
                     isHovered ? 'is-cross-hover' : '',
                     isActive ? 'is-cross-active' : '',
                     isPulsing ? 'pdf-block-locate-pulse' : '',
@@ -806,16 +895,21 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
                     height: `${(item.normHeight * 100).toFixed(3)}%`,
                   }}
                   onMouseEnter={() => {
-                    if (!isDrawingEnabled) onHoverBlock?.(item.block.id);
+                    if (!suppressOverlayPointer) onHoverBlock?.(item.block.id);
                   }}
                   onMouseLeave={() => {
-                    if (!isDrawingEnabled) onHoverBlock?.(null);
+                    if (!suppressOverlayPointer) onHoverBlock?.(null);
+                  }}
+                  onPointerDown={(e) => {
+                    if (!suppressOverlayPointer) {
+                      onLongPressBlock?.(e, item);
+                    }
                   }}
                   onClick={() => {
-                    if (!isDrawingEnabled) onClickBlock?.(item.block.id, pageNum);
+                    if (!suppressOverlayPointer) onClickBlock?.(item.block.id, pageNum);
                   }}
                   onContextMenu={(e) => {
-                    if (!isDrawingEnabled) onContextMenuBlock?.(e, item);
+                    if (!suppressOverlayPointer) onContextMenuBlock?.(e, item);
                   }}
                 />
               );
@@ -823,7 +917,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
           </div>
         )}
 
-        {paneKind === 'original' && nearby && references && referenceEvents && !isDrawingEnabled && (
+        {paneKind === 'original' && nearby && references && referenceEvents && !suppressOverlayPointer && (
           <PdfReferenceLayer index={references} page={pageNum} events={referenceEvents} />
         )}
 
@@ -834,8 +928,29 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
             selectedHighlightId={selectedHighlightId}
             previewRect={previewRect}
             previewColor={highlightColor}
-            interactive={true}
+            interactive={!isInkInteractive}
             onSelectHighlight={(hl, anchorRect) => onSelectHighlight?.(hl, anchorRect)}
+          />
+        )}
+
+        {paneKind === 'original' && onCommitInkStroke && onDeleteInkStroke && (
+          <InkPageOverlay
+            paperId={paperId}
+            pageNum={pageNum}
+            layer="pdf"
+            strokes={pageInkStrokes}
+            tool={inkTool}
+            color={inkColor}
+            width={inkWidth}
+            opacity={inkOpacity}
+            inputMode={inkInputMode}
+            straightenHighlighter={inkStraightenHighlighter}
+            visible={inkVisible}
+            sourceCanvasRef={canvasRef}
+            onCommitStroke={onCommitInkStroke}
+            onDeleteStroke={onDeleteInkStroke}
+            onLassoAction={onLassoAction}
+            onTouchFallbackHint={onInkTouchFallbackHint}
           />
         )}
         </div>
@@ -868,6 +983,7 @@ export interface BilingualViewProps {
   onAddToNotes: (sentence: SentenceItem, includeGloss: boolean) => void;
   onOpenQuickNote: (draft: QuickNoteDraft) => void;
   onAskEquation: (equation: EquationRefItem) => void;
+  onAskSentence?: (draft: QuickNoteDraft) => void;
   onTogglePinReference?: (item: PinnedReferenceItem) => void;
   onHoverReference?: (payload: ReferenceHoverPayload) => void;
   onLeaveReference?: () => void;
@@ -887,7 +1003,63 @@ export interface BilingualViewProps {
   referenceSeqIds?: ReadonlySet<string>;
   streamingTranslate?: StreamingTranslateState | null;
   onStopStreamingTranslate?: () => void;
+  inkStrokes?: InkStrokeItem[];
+  inkTool?: InkActiveTool;
+  inkPenColor?: string;
+  inkHighlighterColor?: string;
+  inkWidthPreset?: InkWidthPreset;
+  inkInputMode?: InkInputMode;
+  inkStraightenHighlighter?: boolean;
+  inkVisible?: boolean;
+  inkToolbarCollapsed?: boolean;
+  scratchpadOpen?: boolean;
+  canUndoInk?: boolean;
+  canRedoInk?: boolean;
+  showInkTouchFallbackHint?: boolean;
+  onInkToolChange?: (tool: InkActiveTool) => void;
+  onInkPenColorChange?: (color: string) => void;
+  onInkHighlighterColorChange?: (color: string) => void;
+  onInkWidthPresetChange?: (preset: InkWidthPreset) => void;
+  onInkInputModeChange?: (mode: InkInputMode) => void;
+  onInkStraightenHighlighterChange?: (enabled: boolean) => void;
+  onToggleInkVisible?: () => void;
+  onInkToolbarCollapsedChange?: (collapsed: boolean) => void;
+  onToggleScratchpad?: () => void;
+  onSetScratchpadOpen?: (open: boolean) => void;
+  onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
+  onDeleteInkStroke?: (strokeId: string) => void;
+  onClearInkPage?: (pageNum: number, layer: InkLayer) => void;
+  onUndoInk?: () => void;
+  onRedoInk?: () => void;
+  onLassoAction?: (
+    action: InkLassoActionType,
+    payload: InkLassoActionPayload,
+    extractedText?: string,
+  ) => void;
+  onAskScratchpad?: (pageNum: number, dataUrl: string) => void;
+  onSaveScratchpadToNote?: (pageNum: number, dataUrl: string) => void;
+  onInkTouchFallbackHint?: () => void;
+  onDismissInkTouchFallbackHint?: () => void;
 }
+
+type BilingualLongPressPayload =
+  | {
+      kind: 'block';
+      pageNum: number;
+      blockId: string;
+      sentences: SentenceItem[];
+      fallbackSource: string;
+    }
+  | {
+      kind: 'equation';
+      pageNum: number;
+      equation: EquationRefItem;
+      blockId?: string;
+    }
+  | {
+      kind: 'page';
+      pageNum: number;
+    };
 
 export const BilingualView: React.FC<BilingualViewProps> = ({
   paper,
@@ -913,6 +1085,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   onAddToNotes,
   onOpenQuickNote,
   onAskEquation,
+  onAskSentence,
   onTogglePinReference,
   onHoverReference,
   onLeaveReference,
@@ -931,6 +1104,39 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   referenceSeqIds,
   streamingTranslate = null,
   onStopStreamingTranslate,
+  inkStrokes = [],
+  inkTool = 'off',
+  inkPenColor = '#1e293b',
+  inkHighlighterColor = '#facc15',
+  inkWidthPreset = 'medium',
+  inkInputMode = 'pen_only',
+  inkStraightenHighlighter = true,
+  inkVisible = true,
+  inkToolbarCollapsed = false,
+  scratchpadOpen = false,
+  canUndoInk = false,
+  canRedoInk = false,
+  showInkTouchFallbackHint = false,
+  onInkToolChange,
+  onInkPenColorChange,
+  onInkHighlighterColorChange,
+  onInkWidthPresetChange,
+  onInkInputModeChange,
+  onInkStraightenHighlighterChange,
+  onToggleInkVisible,
+  onInkToolbarCollapsedChange,
+  onToggleScratchpad,
+  onSetScratchpadOpen,
+  onCommitInkStroke,
+  onDeleteInkStroke,
+  onClearInkPage,
+  onUndoInk,
+  onRedoInk,
+  onLassoAction,
+  onAskScratchpad,
+  onSaveScratchpadToNote,
+  onInkTouchFallbackHint,
+  onDismissInkTouchFallbackHint,
 }) => {
   const [prefs, setPrefs] = useState<BilingualPrefs>(loadBilingualPrefs);
   const updatePrefs = useCallback((patch: Partial<BilingualPrefs>): void => {
@@ -1028,6 +1234,128 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   onCurrentPageChangeRef.current = onCurrentPageChange;
   const syncScrollRef = useRef(prefs.syncScroll);
   syncScrollRef.current = prefs.syncScroll;
+  const scratchpadOpenRef = useRef(scratchpadOpen);
+  scratchpadOpenRef.current = scratchpadOpen;
+
+  const isInkActive = inkTool !== 'off';
+  const activeInkStyle = useMemo(
+    () =>
+      resolveInkStrokeStyle(
+        inkTool === 'highlighter' ? 'highlighter' : 'pen',
+        inkPenColor,
+        inkHighlighterColor,
+        inkWidthPreset,
+      ),
+    [inkTool, inkPenColor, inkHighlighterColor, inkWidthPreset],
+  );
+
+  const pdfInkByPage = useMemo(() => {
+    const map = new Map<number, InkStrokeItem[]>();
+    for (const stroke of inkStrokes) {
+      if (stroke.layer !== 'pdf') {
+        continue;
+      }
+      const list = map.get(stroke.page_num);
+      if (list) {
+        list.push(stroke);
+      } else {
+        map.set(stroke.page_num, [stroke]);
+      }
+    }
+    return map;
+  }, [inkStrokes]);
+
+  const currentPagePdfStrokeCount = (pdfInkByPage.get(currentVisiblePage) ?? []).length;
+  const currentPageScratchpadStrokeCount = useMemo(
+    () =>
+      inkStrokes.filter((s) => s.layer === 'scratchpad' && s.page_num === currentVisiblePage)
+        .length,
+    [inkStrokes, currentVisiblePage],
+  );
+
+  // Strict mutual exclusion: activating any freehand ink tool turns off rectangle highlight draw mode
+  useEffect(() => {
+    if (inkTool !== 'off') {
+      if (highlightDrawMode) {
+        setHighlightDrawMode(false);
+      }
+      setSelectedHighlight(null);
+    }
+  }, [inkTool, highlightDrawMode]);
+
+  const longPress = useLongPress<BilingualLongPressPayload>({
+    disabled: isInkActive || highlightDrawMode || editingSeqId !== null,
+    onTrigger: ({ clientX, clientY, payload }) => {
+      if (payload.kind === 'equation') {
+        onOpenQuickNote({
+          x: clientX,
+          y: clientY,
+          pageNum: payload.pageNum,
+          blockId: payload.blockId,
+          sourceText: payload.equation.text,
+          equation: payload.equation,
+        });
+        return;
+      }
+      if (payload.kind === 'page') {
+        onOpenQuickNote({
+          x: clientX,
+          y: clientY,
+          pageNum: payload.pageNum,
+          sourceText: '',
+        });
+        return;
+      }
+      const sourceText =
+        payload.sentences.map((s) => s.source_text).join(' ').trim() ||
+        payload.fallbackSource.trim();
+      const translatedText = payload.sentences
+        .map((s) => s.translated_text ?? '')
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0)
+        .join(' ');
+      onOpenQuickNote({
+        x: clientX,
+        y: clientY,
+        pageNum: payload.pageNum,
+        blockId: payload.blockId,
+        sourceText,
+        translatedText: translatedText || undefined,
+        seqId: payload.sentences[0]?.seq_id,
+      });
+    },
+  });
+
+  const findEquationAtStagePoint = useCallback(
+    (
+      pageNum: number,
+      stageEl: HTMLDivElement,
+      clientX: number,
+      clientY: number,
+    ): EquationRefItem | null => {
+      if (!references || references.equations.length === 0) {
+        return null;
+      }
+      const rect = stageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return null;
+      }
+      const nx = (clientX - rect.left) / rect.width;
+      const ny = (clientY - rect.top) / rect.height;
+      return (
+        references.equations.find(
+          (eq) =>
+            eq.page_num === pageNum &&
+            eq.bbox &&
+            eq.bbox[0] <= nx &&
+            nx <= eq.bbox[2] &&
+            eq.bbox[1] <= ny &&
+            ny <= eq.bbox[3],
+        ) ?? null
+      );
+    },
+    [references],
+  );
 
   const hasMountedPdf = Boolean(paper.translated_pdf_url && translatedPdf);
   const effectiveLayout: BilingualLayoutMode =
@@ -1147,23 +1475,27 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     }
   }, [effectiveLayout, highlightDrawMode]);
 
-  // Press Esc to exit highlight draw mode or clear active sentence selection
+  // Press Esc to exit ink tool, highlight draw mode, or clear active sentence selection
   useEffect(() => {
     if (selectedHighlight !== null || editingSeqId !== null) {
       return;
     }
-    if (!highlightDrawMode && activeSeqId === null) {
+    if (!highlightDrawMode && activeSeqId === null && inkTool === 'off') {
       return;
     }
     const onEsc = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') {
+      if (e.key !== 'Escape' || e.defaultPrevented) {
         return;
       }
       if (
         document.querySelector(
-          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .quick-note-popover',
+          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .quick-note-popover, .pl-ink-lasso-popover',
         )
       ) {
+        return;
+      }
+      if (inkTool !== 'off') {
+        onInkToolChange?.('off');
         return;
       }
       if (highlightDrawMode) {
@@ -1177,7 +1509,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [highlightDrawMode, selectedHighlight, editingSeqId, activeSeqId]);
+  }, [highlightDrawMode, selectedHighlight, editingSeqId, activeSeqId, inkTool, onInkToolChange]);
 
   // Clear sentence-rect cache if sentence count changes for the active paper
   useEffect(() => {
@@ -1742,6 +2074,9 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       if (!syncScrollRef.current) {
         return;
       }
+      if (effectiveLayout === 'pdf_split' && scratchpadOpenRef.current) {
+        return;
+      }
       if (lock.owner !== null && lock.owner !== source && now < lock.until) {
         return;
       }
@@ -1897,7 +2232,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       if (
         e.target instanceof Element &&
         e.target.closest(
-          '[data-seq-id], [data-bi-pdf-seq], [data-bi-pdf-block], .bi-zh-standalone-heading, button, input, textarea, select, a, .bi-inline-editor, .bi-gloss-wrap, .bi-prose-action-dock, .pl-hl-rect, .pl-hl-popover, .inline-ref-token',
+          '[data-seq-id], [data-bi-pdf-seq], [data-bi-pdf-block], .bi-zh-standalone-heading, button, input, textarea, select, a, .bi-inline-editor, .bi-gloss-wrap, .bi-prose-action-dock, .pl-hl-rect, .pl-hl-popover, .inline-ref-token, .pl-ink-dock-wrap, .pl-scratchpad-panel, .pl-ink-lasso-popover',
         )
       ) {
         return;
@@ -2477,6 +2812,17 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     [extractHighlightQuoteAndBlock, highlightColor, onCreateHighlight],
   );
 
+  const handlePdfLassoAction = useCallback(
+    (action: InkLassoActionType, payload: InkLassoActionPayload): void => {
+      if (!onLassoAction) {
+        return;
+      }
+      const { quoteText } = extractHighlightQuoteAndBlock(payload.pageNum, payload.bbox);
+      onLassoAction(action, payload, quoteText);
+    },
+    [extractHighlightQuoteAndBlock, onLassoAction],
+  );
+
   // Draggable vertical divider handler
   const handleStartResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -2736,7 +3082,29 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
               else zhBlockElsRef.current.delete(entry.block.id);
             }
           }}
-          className={`bi-media-card bi-equation-card ${fullWidthSpan ? 'bi-row-fullspan' : ''}`}
+          className={`bi-media-card bi-equation-card pl-longpress-surface ${fullWidthSpan ? 'bi-row-fullspan' : ''}`}
+          onPointerDown={(e) => {
+            if (e.target instanceof Element && e.target.closest('button')) {
+              return;
+            }
+            longPress.start(e, {
+              kind: 'equation',
+              pageNum,
+              equation: eq,
+              blockId: entry.block.id,
+            });
+          }}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            onOpenQuickNote({
+              x: e.clientX,
+              y: e.clientY,
+              pageNum,
+              blockId: entry.block.id,
+              sourceText: eq.text,
+              equation: eq,
+            });
+          }}
         >
           <div className="bi-media-head">
             <span className="bi-media-badge">{eq.display_label}</span>
@@ -2911,6 +3279,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
               return (
                 <BilingualPdfPage
                   key={`bi-orig-${paper.id}-${pageNum}`}
+                  paperId={paper.id}
                   pdfDoc={originalPdf}
                   pageNum={pageNum}
                   scale={pageScale}
@@ -2938,6 +3307,18 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                   selectedHighlightId={activeSelectedHighlight?.item.id ?? null}
                   onSelectHighlight={handleSelectHighlight}
                   onFinishHighlightDrag={handleFinishHighlightDrag}
+                  pageInkStrokes={pdfInkByPage.get(pageNum) ?? []}
+                  inkTool={inkTool}
+                  inkColor={activeInkStyle.color}
+                  inkWidth={activeInkStyle.width}
+                  inkOpacity={activeInkStyle.opacity}
+                  inkInputMode={inkInputMode}
+                  inkStraightenHighlighter={inkStraightenHighlighter}
+                  inkVisible={inkVisible}
+                  onCommitInkStroke={onCommitInkStroke}
+                  onDeleteInkStroke={onDeleteInkStroke}
+                  onLassoAction={handlePdfLassoAction}
+                  onInkTouchFallbackHint={onInkTouchFallbackHint}
                   registerPageEl={(p, el) => {
                     if (el) pdfPageElsRef.current.set(p, el);
                     else pdfPageElsRef.current.delete(p);
@@ -2953,26 +3334,142 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                   onPageNearby={requestPageSentenceRects}
                   onHoverBlock={setHoveredBlockId}
                   onClickBlock={handleClickPdfBlock}
-                  onContextMenuBlock={(e, item) =>
+                  onContextMenuBlock={(e, item) => {
+                    const stageEl = e.currentTarget.closest('.bi-pdf-page-stage');
+                    const eq =
+                      stageEl instanceof HTMLDivElement
+                        ? findEquationAtStagePoint(pageNum, stageEl, e.clientX, e.clientY)
+                        : null;
+                    if (eq) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenQuickNote({
+                        x: e.clientX,
+                        y: e.clientY,
+                        pageNum,
+                        blockId: item.block.id,
+                        sourceText: eq.text,
+                        equation: eq,
+                      });
+                      return;
+                    }
+                    e.stopPropagation();
                     openQuickNoteForBlock(
                       e,
                       pageNum,
                       item.block.id,
                       item.sentences,
                       item.block.source_text,
-                    )
-                  }
+                    );
+                  }}
+                  onLongPressBlock={(e, item) => {
+                    e.stopPropagation();
+                    const stageEl = e.currentTarget.closest('.bi-pdf-page-stage');
+                    const eq =
+                      stageEl instanceof HTMLDivElement
+                        ? findEquationAtStagePoint(pageNum, stageEl, e.clientX, e.clientY)
+                        : null;
+                    if (eq) {
+                      longPress.start(e, {
+                        kind: 'equation',
+                        pageNum,
+                        equation: eq,
+                        blockId: item.block.id,
+                      });
+                      return;
+                    }
+                    longPress.start(e, {
+                      kind: 'block',
+                      pageNum,
+                      blockId: item.block.id,
+                      sentences: item.sentences,
+                      fallbackSource: item.block.source_text,
+                    });
+                  }}
                   onHoverSentence={setHoveredSeqId}
                   onClickSentence={handleClickPdfSentence}
-                  onContextMenuSentence={(e, item) =>
+                  onContextMenuSentence={(e, item) => {
+                    const stageEl = e.currentTarget.closest('.bi-pdf-page-stage');
+                    const eq =
+                      stageEl instanceof HTMLDivElement
+                        ? findEquationAtStagePoint(pageNum, stageEl, e.clientX, e.clientY)
+                        : null;
+                    if (eq) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onOpenQuickNote({
+                        x: e.clientX,
+                        y: e.clientY,
+                        pageNum,
+                        blockId: item.blockId,
+                        sourceText: eq.text,
+                        equation: eq,
+                      });
+                      return;
+                    }
+                    e.stopPropagation();
                     openQuickNoteForBlock(
                       e,
                       pageNum,
                       item.blockId,
                       [item.sentence],
                       item.sentence.source_text,
-                    )
-                  }
+                    );
+                  }}
+                  onLongPressSentence={(e, item) => {
+                    e.stopPropagation();
+                    const stageEl = e.currentTarget.closest('.bi-pdf-page-stage');
+                    const eq =
+                      stageEl instanceof HTMLDivElement
+                        ? findEquationAtStagePoint(pageNum, stageEl, e.clientX, e.clientY)
+                        : null;
+                    if (eq) {
+                      longPress.start(e, {
+                        kind: 'equation',
+                        pageNum,
+                        equation: eq,
+                        blockId: item.blockId,
+                      });
+                      return;
+                    }
+                    longPress.start(e, {
+                      kind: 'block',
+                      pageNum,
+                      blockId: item.blockId,
+                      sentences: [item.sentence],
+                      fallbackSource: item.sentence.source_text,
+                    });
+                  }}
+                  onLongPressStage={(e, pNum, stageEl) => {
+                    if (e.target instanceof Element && e.target.closest('button, a, .pl-pdf-link')) {
+                      return;
+                    }
+                    const eq = findEquationAtStagePoint(pNum, stageEl, e.clientX, e.clientY);
+                    if (eq) {
+                      longPress.start(e, {
+                        kind: 'equation',
+                        pageNum: pNum,
+                        equation: eq,
+                        blockId: eq.block_id ?? undefined,
+                      });
+                      return;
+                    }
+                    longPress.start(e, { kind: 'page', pageNum: pNum });
+                  }}
+                  onContextMenuStage={(e, pNum, stageEl) => {
+                    const eq = findEquationAtStagePoint(pNum, stageEl, e.clientX, e.clientY);
+                    if (eq) {
+                      e.preventDefault();
+                      onOpenQuickNote({
+                        x: e.clientX,
+                        y: e.clientY,
+                        pageNum: pNum,
+                        blockId: eq.block_id ?? undefined,
+                        sourceText: eq.text,
+                        equation: eq,
+                      });
+                    }
+                  }}
                 />
               );
             })}
@@ -2982,19 +3479,10 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     </div>
   );
 
-  // Pane B1: Structured Chinese Translation Pane (for pdf_split)
+  // Pane B1: Structured Chinese Translation Pane OR Embedded Per-Page Scratchpad (for pdf_split)
   const renderChineseStreamPane = (): React.ReactNode => {
     const isProseMode = prefs.zhFlowMode === 'prose';
-    const activeDockSentence =
-      isProseMode && activeSeqId && editingSeqId === null
-        ? sentenceBySeqId.get(activeSeqId) ?? null
-        : null;
-    const activeDockConf = activeDockSentence
-      ? formatConfidencePercent(activeDockSentence.alignment_confidence)
-      : null;
-    const isActiveDockGlossOpen = activeDockSentence
-      ? expandedGlossSeqIds.has(activeDockSentence.seq_id)
-      : false;
+    const showEmbeddedScratchpad = scratchpadOpen && Boolean(onCommitInkStroke && onDeleteInkStroke);
 
     return (
       <div
@@ -3004,39 +3492,94 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
         }}
       >
         <div className="bi-pane-header">
-          <span className="bi-pane-lang-tag zh">ZH · 中文对照译文</span>
-          <div className="bi-pane-header-right">
-            <div className="bi-zh-flow-switch" role="group" aria-label="译文排版方式">
-              <button
-                type="button"
-                className={`bi-zh-flow-btn ${isProseMode ? 'active' : ''}`}
-                aria-pressed={isProseMode}
-                onClick={() => updatePrefs({ zhFlowMode: 'prose' })}
-                title="连贯成文排版（像直接翻译的论文一样阅读，点击任意句可词注/编辑/速记，双击改译文，右键速记）"
-              >
-                成文
-              </button>
-              <button
-                type="button"
-                className={`bi-zh-flow-btn ${!isProseMode ? 'active' : ''}`}
-                aria-pressed={!isProseMode}
-                onClick={() => updatePrefs({ zhFlowMode: 'sentence' })}
-                title="逐句卡片模式（显示 S001 句号与每句独立按钮，适合逐句精校）"
-              >
-                逐句
-              </button>
-            </div>
-            {renderNoiseToggleBtn()}
-            <span className="bi-pane-meta">
-              本页 {currentPageStats.translated}/{currentPageStats.total} 句
-            </span>
-            {renderTranslatePageAction(currentVisiblePage, currentPageMissingCount)}
+          <div className="bi-zh-flow-switch" role="tablist" aria-label="右栏内容切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showEmbeddedScratchpad}
+              className={`bi-zh-flow-btn ${!showEmbeddedScratchpad ? 'active' : ''}`}
+              onClick={() => onSetScratchpadOpen?.(false)}
+              title="查看中文对照译文"
+            >
+              中文译文
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showEmbeddedScratchpad}
+              className={`bi-zh-flow-btn ${showEmbeddedScratchpad ? 'active' : ''}`}
+              onClick={() => onSetScratchpadOpen?.(true)}
+              title={`切换到第 ${currentVisiblePage} 页推公式草稿纸`}
+            >
+              <NotebookPen size={11} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+              推公式草稿纸
+              {currentPageScratchpadStrokeCount > 0 && (
+                <span className="pl-ink-badge" style={{ marginLeft: 4 }}>
+                  {currentPageScratchpadStrokeCount}
+                </span>
+              )}
+            </button>
           </div>
+          {!showEmbeddedScratchpad && (
+            <div className="bi-pane-header-right">
+              <div className="bi-zh-flow-switch" role="group" aria-label="译文排版方式">
+                <button
+                  type="button"
+                  className={`bi-zh-flow-btn ${isProseMode ? 'active' : ''}`}
+                  aria-pressed={isProseMode}
+                  onClick={() => updatePrefs({ zhFlowMode: 'prose' })}
+                  title="连贯成文排版（像直接翻译的论文一样阅读，点击任意句可词注/编辑/速记，双击改译文，右键或长按速记）"
+                >
+                  成文
+                </button>
+                <button
+                  type="button"
+                  className={`bi-zh-flow-btn ${!isProseMode ? 'active' : ''}`}
+                  aria-pressed={!isProseMode}
+                  onClick={() => updatePrefs({ zhFlowMode: 'sentence' })}
+                  title="逐句卡片模式（显示 S001 句号与每句独立按钮，适合逐句精校）"
+                >
+                  逐句
+                </button>
+              </div>
+              {renderNoiseToggleBtn()}
+              <span className="bi-pane-meta">
+                本页 {currentPageStats.translated}/{currentPageStats.total} 句
+              </span>
+              {renderTranslatePageAction(currentVisiblePage, currentPageMissingCount)}
+            </div>
+          )}
         </div>
+
+        {showEmbeddedScratchpad && onCommitInkStroke && onDeleteInkStroke && (
+          <PageScratchpadPanel
+            variant="embedded"
+            paperId={paper.id}
+            pageNum={currentVisiblePage}
+            strokes={inkStrokes}
+            inputMode={inkInputMode}
+            penColor={inkPenColor}
+            highlighterColor={inkHighlighterColor}
+            widthPreset={inkWidthPreset}
+            straightenHighlighter={inkStraightenHighlighter}
+            canUndo={canUndoInk}
+            canRedo={canRedoInk}
+            onCommitStroke={onCommitInkStroke}
+            onDeleteStroke={onDeleteInkStroke}
+            onClearPage={(p) => onClearInkPage?.(p, 'scratchpad')}
+            onUndo={onUndoInk}
+            onRedo={onRedoInk}
+            onInputModeChange={onInkInputModeChange}
+            onAskScratchpad={(p, dataUrl) => onAskScratchpad?.(p, dataUrl)}
+            onSaveScratchpadToNote={(p, dataUrl) => onSaveScratchpadToNote?.(p, dataUrl)}
+            onClose={() => onSetScratchpadOpen?.(false)}
+          />
+        )}
 
         <div
           ref={zhScrollRef}
           className="bi-pane-scroll bi-zh-scroll"
+          style={showEmbeddedScratchpad ? { display: 'none' } : undefined}
           onScroll={() => handlePaneScroll('zh')}
           onClick={handleClearOnBlankClick}
         >
@@ -3257,6 +3800,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                       }}
                                       className={[
                                         'bi-zh-prose-sent',
+                                        'pl-longpress-surface',
                                         hasZh ? 'bi-zh-text' : 'bi-prose-untranslated',
                                         sentence.low_confidence ? 'is-low-confidence' : '',
                                         isSentenceHovered ? 'is-cross-hover' : '',
@@ -3273,6 +3817,15 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                       }
                                       onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
                                       onMouseLeave={() => setHoveredSeqId(null)}
+                                      onPointerDown={(e) =>
+                                        longPress.start(e, {
+                                          kind: 'block',
+                                          pageNum,
+                                          blockId,
+                                          sentences: [sentence],
+                                          fallbackSource: sentence.source_text,
+                                        })
+                                      }
                                       onClick={(e) =>
                                         handleClickZhSentence(
                                           sentence.seq_id,
@@ -3381,6 +3934,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                   className={[
                                     'bi-zh-sentence-item',
                                     'bi-zh-sentence-card',
+                                    'pl-longpress-surface',
                                     sentence.low_confidence ? 'is-low-confidence' : '',
                                     !hasZh ? 'is-untranslated' : '',
                                     isSentenceHovered ? 'is-cross-hover' : '',
@@ -3392,6 +3946,21 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                   data-seq-id={sentence.seq_id}
                                   onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
                                   onMouseLeave={() => setHoveredSeqId(null)}
+                                  onPointerDown={(e) => {
+                                    if (
+                                      e.target instanceof Element &&
+                                      e.target.closest('button, .bi-gloss-wrap')
+                                    ) {
+                                      return;
+                                    }
+                                    longPress.start(e, {
+                                      kind: 'block',
+                                      pageNum,
+                                      blockId,
+                                      sentences: [sentence],
+                                      fallbackSource: sentence.source_text,
+                                    });
+                                  }}
                                   onClick={(e) =>
                                     handleClickZhSentence(
                                       sentence.seq_id,
@@ -3508,88 +4077,6 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             })}
           </div>
         </div>
-
-        {activeDockSentence && (
-          <div
-            className="bi-prose-action-dock"
-            role="toolbar"
-            aria-label={`当前选中句 ${activeDockSentence.seq_id} 操作栏`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <span className="bi-dock-seq" title="当前定位句号（支持 J / K 切换上下句，Esc 收起）">
-              {activeDockSentence.seq_id}
-            </span>
-            {activeDockSentence.low_confidence && (
-              <button
-                type="button"
-                className="low-confidence-badge bi-dock-low-conf"
-                onClick={() => startEditSentence(activeDockSentence)}
-                title="自动对齐置信度偏低，点击修订"
-              >
-                <AlertTriangle size={10} />
-                待校对{activeDockConf !== null ? ` ${activeDockConf}%` : ''}
-              </button>
-            )}
-            <span className="bi-dock-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className={`bi-dock-btn ${isActiveDockGlossOpen ? 'is-active' : ''}`}
-              onClick={() => {
-                if (isActiveDockGlossOpen) {
-                  onCloseGloss(activeDockSentence.seq_id);
-                } else {
-                  void onRequestGloss([activeDockSentence.seq_id]);
-                }
-              }}
-              title="模式 3：展开或收起本句逐词直注"
-            >
-              <Languages size={13} />
-              <span>词注</span>
-            </button>
-            <button
-              type="button"
-              className="bi-dock-btn"
-              onClick={() => startEditSentence(activeDockSentence)}
-              title="修订本句中文译文（也可双击任意句编辑）"
-            >
-              <Pencil size={13} />
-              <span>编辑</span>
-            </button>
-            <button
-              type="button"
-              className="bi-dock-btn"
-              onClick={(e) => {
-                const rect = e.currentTarget.getBoundingClientRect();
-                onOpenQuickNote({
-                  x: rect.left,
-                  y: Math.max(72, rect.top - 12),
-                  pageNum: activeDockSentence.page_num,
-                  blockId: activeDockSentence.block_id,
-                  sourceText: activeDockSentence.source_text,
-                  translatedText: activeDockSentence.translated_text ?? undefined,
-                  seqId: activeDockSentence.seq_id,
-                });
-              }}
-              title="将本句速记到笔记（也可右键任意句速记）"
-            >
-              <BookmarkPlus size={13} />
-              <span>速记</span>
-            </button>
-            <span className="bi-dock-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="bi-dock-btn bi-dock-close"
-              onClick={() => {
-                setActiveSeqId(null);
-                setActiveBlockId(null);
-              }}
-              title="取消选中（Esc）"
-              aria-label="取消选中"
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
       </div>
     );
   };
@@ -3616,6 +4103,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             {pageNumbers.map((pageNum) => (
               <BilingualPdfPage
                 key={`bi-trans-${paper.id}-${pageNum}`}
+                paperId={paper.id}
                 pdfDoc={translatedPdf}
                 pageNum={pageNum}
                 scale={translatedPdfScale}
@@ -3934,6 +4422,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                 className={[
                                   'bi-aligned-row',
                                   'bi-sentence-row',
+                                  'pl-longpress-surface',
                                   isRowHover ? 'is-row-hover' : '',
                                   isRowActive ? 'is-row-active is-cross-active' : '',
                                   isRowPulsing ? 'is-locate-pulse' : '',
@@ -3943,6 +4432,21 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                                 data-seq-id={sentence.seq_id}
                                 onMouseEnter={() => setHoveredSeqId(sentence.seq_id)}
                                 onMouseLeave={() => setHoveredSeqId(null)}
+                                onPointerDown={(e) => {
+                                  if (
+                                    e.target instanceof Element &&
+                                    e.target.closest('button, .bi-gloss-wrap')
+                                  ) {
+                                    return;
+                                  }
+                                  longPress.start(e, {
+                                    kind: 'block',
+                                    pageNum,
+                                    blockId,
+                                    sentences: [sentence],
+                                    fallbackSource: sentence.source_text,
+                                  });
+                                }}
                                 onClick={(e) => {
                                   if (!isEditing) {
                                     if (window.getSelection()?.toString().trim()) {
@@ -4154,12 +4658,28 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                           className={[
                             'bi-aligned-row',
                             'bi-para-row',
+                            'pl-longpress-surface',
                             isPulsing ? 'is-locate-pulse' : '',
                             noiseKind ? 'is-noise-expanded' : '',
                           ]
                             .filter(Boolean)
                             .join(' ')}
                           data-bi-row-block={blockId}
+                          onPointerDown={(e) => {
+                            if (
+                              e.target instanceof Element &&
+                              e.target.closest('button, .bi-gloss-wrap')
+                            ) {
+                              return;
+                            }
+                            longPress.start(e, {
+                              kind: 'block',
+                              pageNum,
+                              blockId,
+                              sentences: chunkSentences,
+                              fallbackSource: entry.block.source_text,
+                            });
+                          }}
                           onContextMenu={(e) =>
                             openQuickNoteForBlock(
                               e,
@@ -4309,7 +4829,15 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                 type="button"
                 className={`mini-action-btn bi-hl-toggle-btn ${highlightDrawMode ? 'accent active is-active' : ''}`}
                 aria-pressed={highlightDrawMode}
-                onClick={() => setHighlightDrawMode((prev) => !prev)}
+                onClick={() => {
+                  setHighlightDrawMode((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      onInkToolChange?.('off');
+                    }
+                    return next;
+                  });
+                }}
                 title="在原版 PDF 上拖框添加荧光高亮"
               >
                 <Highlighter size={12} />
@@ -4557,6 +5085,240 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
           onClose={() => setSelectedHighlight(null)}
         />
       )}
+
+      {/* Enhanced Bottom Frosted Action Dock (works across PDF pane, Chinese pane & aligned grid) */}
+      {(() => {
+        if (effectiveLayout === 'dual_pdf' || editingSeqId !== null || isInkActive || highlightDrawMode) {
+          return null;
+        }
+        const dockSentence =
+          (activeSeqId ? sentenceBySeqId.get(activeSeqId) ?? null : null) ??
+          (activeBlockId
+            ? sentenceBySeqId.get(firstSeqIdByBlockId.get(activeBlockId) ?? '') ?? null
+            : null);
+        const dockBlock =
+          (activeBlockId ? blocks.find((b) => b.id === activeBlockId) ?? null : null) ??
+          (dockSentence ? blocks.find((b) => b.id === dockSentence.block_id) ?? null : null);
+        if (!dockSentence && !dockBlock) {
+          return null;
+        }
+        const dockPageNum = dockSentence?.page_num ?? dockBlock?.page_num ?? currentVisiblePage;
+        const dockBlockId = dockSentence?.block_id ?? dockBlock?.id;
+        const dockSourceText = dockSentence?.source_text ?? dockBlock?.source_text ?? '';
+        const dockTranslatedText = dockSentence?.translated_text ?? undefined;
+        const dockConf = dockSentence
+          ? formatConfidencePercent(dockSentence.alignment_confidence)
+          : null;
+        const isDockGlossOpen = dockSentence
+          ? expandedGlossSeqIds.has(dockSentence.seq_id)
+          : false;
+        const matchedEq =
+          references?.equations.find(
+            (eq) =>
+              (dockBlockId && eq.block_id === dockBlockId) ||
+              (eq.page_num === dockPageNum &&
+                eq.bbox &&
+                dockBlock &&
+                (() => {
+                  const sz = pageSizes[String(dockPageNum)];
+                  if (!sz || sz.width <= 0 || sz.height <= 0) return false;
+                  const bBox: [number, number, number, number] = [
+                    dockBlock.bbox[0] / sz.width,
+                    dockBlock.bbox[1] / sz.height,
+                    dockBlock.bbox[2] / sz.width,
+                    dockBlock.bbox[3] / sz.height,
+                  ];
+                  return computeBoxOverlapArea(bBox, eq.bbox) > 0;
+                })()),
+          ) ?? null;
+
+        return (
+          <div
+            className="bi-prose-action-dock"
+            role="toolbar"
+            aria-label={`当前选中${dockSentence ? `句 ${dockSentence.seq_id}` : `段 P.${dockPageNum}`} 操作栏`}
+            style={{
+              bottom: inkToolbarCollapsed ? 16 : 68,
+              zIndex: 128,
+            }}
+            data-no-longpress="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="bi-dock-seq" title="当前定位（支持 J / K 切换上下句，Esc 收起）">
+              {dockSentence ? dockSentence.seq_id : `P.${dockPageNum}`}
+            </span>
+            {dockSentence?.low_confidence && (
+              <button
+                type="button"
+                className="low-confidence-badge bi-dock-low-conf"
+                onClick={() => startEditSentence(dockSentence)}
+                title="自动对齐置信度偏低，点击修订"
+              >
+                <AlertTriangle size={10} />
+                待校对{dockConf !== null ? ` ${dockConf}%` : ''}
+              </button>
+            )}
+            <span className="bi-dock-sep" aria-hidden="true" />
+            {dockSentence && (
+              <button
+                type="button"
+                className={`bi-dock-btn ${isDockGlossOpen ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (effectiveLayout === 'pdf_split' && scratchpadOpen) {
+                    onSetScratchpadOpen?.(false);
+                  }
+                  if (isDockGlossOpen) {
+                    onCloseGloss(dockSentence.seq_id);
+                  } else {
+                    void onRequestGloss([dockSentence.seq_id]);
+                  }
+                }}
+                title="模式 3：展开或收起本句逐词直注"
+              >
+                <Languages size={13} />
+                <span>词注</span>
+              </button>
+            )}
+            {dockSentence && (
+              <button
+                type="button"
+                className="bi-dock-btn"
+                onClick={() => {
+                  if (effectiveLayout === 'pdf_split' && scratchpadOpen) {
+                    onSetScratchpadOpen?.(false);
+                  }
+                  startEditSentence(dockSentence);
+                }}
+                title="修订本句中文译文"
+              >
+                <Pencil size={13} />
+                <span>编辑</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="bi-dock-btn"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onOpenQuickNote({
+                  x: rect.left,
+                  y: Math.max(72, rect.top - 12),
+                  pageNum: dockPageNum,
+                  blockId: dockBlockId,
+                  sourceText: dockSourceText,
+                  translatedText: dockTranslatedText,
+                  seqId: dockSentence?.seq_id,
+                  equation: matchedEq ?? undefined,
+                });
+              }}
+              title="速记到笔记（iPad 也可长按任意句/段呼出）"
+            >
+              <BookmarkPlus size={13} />
+              <span>速记</span>
+            </button>
+            <button
+              type="button"
+              className="bi-dock-btn"
+              onClick={() => {
+                if (matchedEq) {
+                  onAskEquation(matchedEq);
+                  return;
+                }
+                if (onAskSentence) {
+                  onAskSentence({
+                    x: 0,
+                    y: 0,
+                    pageNum: dockPageNum,
+                    blockId: dockBlockId,
+                    sourceText: dockSourceText,
+                    translatedText: dockTranslatedText,
+                    seqId: dockSentence?.seq_id,
+                  });
+                }
+              }}
+              title={matchedEq ? `向 AI 提问 ${matchedEq.display_label}` : '向 AI 提问本句公式、符号与推导'}
+            >
+              <MessageCircleQuestion size={13} />
+              <span>问公式</span>
+            </button>
+            <span className="bi-dock-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="bi-dock-btn bi-dock-close"
+              onClick={clearActiveHighlight}
+              title="取消选中（Esc）"
+              aria-label="取消选中"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Drawer Scratchpad for non-pdf_split layouts (row_aligned & dual_pdf) */}
+      {effectiveLayout !== 'pdf_split' &&
+        scratchpadOpen &&
+        onCommitInkStroke &&
+        onDeleteInkStroke && (
+          <PageScratchpadPanel
+            variant="drawer"
+            paperId={paper.id}
+            pageNum={currentVisiblePage}
+            strokes={inkStrokes}
+            inputMode={inkInputMode}
+            penColor={inkPenColor}
+            highlighterColor={inkHighlighterColor}
+            widthPreset={inkWidthPreset}
+            straightenHighlighter={inkStraightenHighlighter}
+            canUndo={canUndoInk}
+            canRedo={canRedoInk}
+            onCommitStroke={onCommitInkStroke}
+            onDeleteStroke={onDeleteInkStroke}
+            onClearPage={(p) => onClearInkPage?.(p, 'scratchpad')}
+            onUndo={onUndoInk}
+            onRedo={onRedoInk}
+            onInputModeChange={onInkInputModeChange}
+            onAskScratchpad={(p, dataUrl) => onAskScratchpad?.(p, dataUrl)}
+            onSaveScratchpadToNote={(p, dataUrl) => onSaveScratchpadToNote?.(p, dataUrl)}
+            onClose={() => onSetScratchpadOpen?.(false)}
+          />
+        )}
+
+      {/* Floating Freehand Ink Toolbar */}
+      {onCommitInkStroke && onDeleteInkStroke && onInkToolChange && (
+        <InkFloatingToolbar
+          currentPageNum={currentVisiblePage}
+          pageStrokeCount={currentPagePdfStrokeCount}
+          scratchpadStrokeCount={currentPageScratchpadStrokeCount}
+          tool={inkTool}
+          penColor={inkPenColor}
+          highlighterColor={inkHighlighterColor}
+          widthPreset={inkWidthPreset}
+          inputMode={inkInputMode}
+          straightenHighlighter={inkStraightenHighlighter}
+          inkVisible={inkVisible}
+          scratchpadOpen={scratchpadOpen}
+          canUndo={canUndoInk}
+          canRedo={canRedoInk}
+          collapsed={inkToolbarCollapsed}
+          showTouchFallbackHint={showInkTouchFallbackHint}
+          onToolChange={onInkToolChange}
+          onPenColorChange={(c) => onInkPenColorChange?.(c)}
+          onHighlighterColorChange={(c) => onInkHighlighterColorChange?.(c)}
+          onWidthPresetChange={(w) => onInkWidthPresetChange?.(w)}
+          onInputModeChange={(m) => onInkInputModeChange?.(m)}
+          onStraightenHighlighterChange={(v) => onInkStraightenHighlighterChange?.(v)}
+          onToggleInkVisible={() => onToggleInkVisible?.()}
+          onToggleScratchpad={() => onToggleScratchpad?.()}
+          onUndo={() => onUndoInk?.()}
+          onRedo={() => onRedoInk?.()}
+          onClearPage={() => onClearInkPage?.(currentVisiblePage, 'pdf')}
+          onCollapsedChange={onInkToolbarCollapsedChange}
+          onDismissTouchFallbackHint={onDismissInkTouchFallbackHint}
+        />
+      )}
+
+      <LongPressRing state={longPress.ring} />
     </div>
   );
 };

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, BookmarkPlus, Check, Copy, MessageCircleQuestion, Search, Sparkles } from 'lucide-react';
 import { ask, errorText, pageImage, type Answer } from './api';
 import type { PaperTools } from './ResearchTools';
@@ -12,7 +12,7 @@ function symbols(text: string) {
 
 export function Ask({ target, paper, page, auth, onClose, onSettings, jump, saveCard }: PaperTools) {
   const [define, setDefine] = useState(target.definition || false);
-  const [sendCrop, setSendCrop] = useState(false);
+  const [sendCrop, setSendCrop] = useState(() => Boolean(target.annotatedImageUrl && auth));
   const [excerpt, setExcerpt] = useState(target.draft?.sourceText.slice(0, 4000) || '');
   const pageNum = target.draft?.pageNum ?? page;
   const suggestions = symbols(excerpt);
@@ -25,16 +25,43 @@ export function Ask({ target, paper, page, auth, onClose, onSettings, jump, save
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const prevTargetRef = useRef(target);
+
+  useEffect(() => {
+    if (prevTargetRef.current === target) {
+      return;
+    }
+    prevTargetRef.current = target;
+    const nextDefine = Boolean(target.definition);
+    const nextExcerpt = target.draft?.sourceText.slice(0, 4000) || '';
+    const nextSuggestions = symbols(nextExcerpt);
+    setDefine(nextDefine);
+    setSendCrop(Boolean(target.annotatedImageUrl && auth));
+    setExcerpt(nextExcerpt);
+    setQuestion(nextDefine ? nextSuggestions[0] || '' : '');
+    setResponse(null);
+    setError('');
+    setSaved(false);
+  }, [target, auth]);
+
+  const hasPreviewImage = Boolean(target.annotatedImageUrl || target.box);
+  const canAskWithoutQuestion = !define && Boolean(excerpt.trim() || target.annotatedImageUrl);
+
   const execute = async (ai: boolean, override?: string) => {
-    const q = (override ?? question).trim() || (!define && excerpt ? '这段内容的物理意义、关键假设和推导是什么？' : '');
+    const defaultPrompt = target.annotatedImageUrl
+      ? '请结合图片中的原文与手写圈画/草稿内容，识别公式并详细解答。'
+      : '这段内容的物理意义、关键假设和推导是什么？';
+    const q = (override ?? question).trim() || (canAskWithoutQuestion ? defaultPrompt : '');
     if (!q || busy) return;
     setError('');
     setBusy(true);
     try {
+      const attachImage = ai && sendCrop && !define;
       const res = await ask(paper.id, {
         question: q, page_num: pageNum, excerpt, seq_id: target.draft?.seqId,
         mode: define ? 'definition' : 'ask', use_ai: ai, ...(ai ? auth : {}),
-        image_bbox: ai && sendCrop && !define ? target.box : undefined,
+        image_data_url: attachImage && target.annotatedImageUrl ? target.annotatedImageUrl : undefined,
+        image_bbox: attachImage && !target.annotatedImageUrl ? target.box : undefined,
       });
       setResponse(res); setCopied(false); setRelay('');
       setAsked(q);
@@ -68,10 +95,45 @@ export function Ask({ target, paper, page, auth, onClose, onSettings, jump, save
           }}>{name}</button>)}
       </div>
       <div className="pl-form">
-        {!define && target.box && <>
-          <img className="pl-crop-preview" src={pageImage(paper.id, pageNum, target.box)} alt="提问选区原图"/>
+        {!define && hasPreviewImage && <>
+          <div
+            className="pl-annotated-preview-wrap"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'flex-start',
+              gap: 6,
+            }}
+          >
+            {target.annotatedImageUrl && (
+              <span
+                className="pl-annotated-badge"
+                style={{
+                  display: 'inline-block',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  background: 'var(--teal-tint)',
+                  border: '1px solid var(--teal-border)',
+                  color: 'var(--teal-primary)',
+                }}
+              >
+                含手写圈画/草稿
+              </span>
+            )}
+            <img
+              className="pl-crop-preview"
+              src={target.annotatedImageUrl || pageImage(paper.id, pageNum, target.box)}
+              alt={target.annotatedImageUrl ? '含手写圈画或草稿的提问预览图' : '提问选区原图'}
+            />
+          </div>
           {auth && <label className="pl-inline"><input type="checkbox" checked={sendCrop}
-            onChange={e => setSendCrop(e.target.checked)} />AI 解答附上这张选区图（需要支持图片的模型）</label>}
+            onChange={e => setSendCrop(e.target.checked)} />
+            {target.annotatedImageUrl
+              ? 'AI 解答附上这张手写圈画/草稿图（需要支持图片的模型）'
+              : 'AI 解答附上这张选区图（需要支持图片的模型）'}
+          </label>}
         </>}
         {(Boolean(target.draft) || !define) && <label className="pl-field">
           <span>关联原文 <small>可直接修改，或粘贴段落和公式</small></span>
@@ -81,12 +143,12 @@ export function Ask({ target, paper, page, auth, onClose, onSettings, jump, save
         <form className="pl-query" onSubmit={e => { e.preventDefault(); void execute(false); }}>
           <label className="pl-field">
             <span>{define ? '要查的符号、缩写或术语' : '你的问题'}</span>
-            <input data-initial-focus required={define || !excerpt} value={question} disabled={busy}
+            <input data-initial-focus required={define || !canAskWithoutQuestion} value={question} disabled={busy}
               maxLength={define ? 80 : 1000} onChange={e => setQuestion(e.target.value)}
-              placeholder={define ? '例如 λ、DoLP、x_0' : '例如，这里如何定义相对粗糙度？'}/>
+              placeholder={define ? '例如 λ、DoLP、x_0' : target.annotatedImageUrl ? '可补充提问，留空直接点「AI 解答」即可识别图中的圈画或手写公式' : '例如，这里如何定义相对粗糙度？'}/>
           </label>
           <button type="submit" className="pl-secondary" disabled={busy}><Search size={15}/>{define ? '查首次定义' : '查找原文'}</button>
-          {auth && <button className="pl-primary" type="button" disabled={busy || !(question.trim() || (!define && excerpt))}
+          {auth && <button className="pl-primary" type="button" disabled={busy || !(question.trim() || canAskWithoutQuestion)}
             onClick={() => void execute(true)}><Sparkles size={15}/>AI 解答</button>}
         </form>
         {define && suggestions.length > 0 && <div className="pl-tagset">

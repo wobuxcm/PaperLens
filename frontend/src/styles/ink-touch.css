@@ -1,0 +1,983 @@
+/* ==========================================================================
+   PaperLens — Touch Long-Press, Freehand Ink Engine & Per-Page Scratchpad
+   Follows PaperLens 3-theme CSS tokens (paper / warm / dark) & iPad Safari
+   safety (pointer: coarse ergonomics, -webkit-touch-callout suppression,
+   dark-inverted PDF ink contrast & multiply/screen highlighter blending).
+   ========================================================================== */
+
+/* Anchor floating ink dock & scratchpad drawer cleanly inside reading views */
+.bi-view-root,
+.pdf-view-root {
+  position: relative;
+}
+
+/* ==========================================================================
+   1. Touch / Pen Long-Press Surface & Progress Ring
+   ========================================================================== */
+
+.pl-longpress-surface {
+  -webkit-touch-callout: none;
+}
+
+@media (pointer: coarse) {
+  .pl-longpress-surface {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+.pl-longpress-ring {
+  position: fixed;
+  z-index: 240;
+  width: 46px;
+  height: 46px;
+  margin-left: -23px;
+  margin-top: -23px;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: pl-lp-pop 0.14s ease-out both;
+}
+
+.pl-longpress-ring svg {
+  transform: rotate(-90deg);
+  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.18));
+}
+
+.pl-longpress-ring-track {
+  stroke: var(--border-strong);
+  opacity: 0.72;
+}
+
+.pl-longpress-ring-arc {
+  stroke: var(--teal-primary);
+  animation: pl-lp-fill var(--pl-lp-duration, 300ms) linear forwards;
+}
+
+@keyframes pl-lp-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pl-lp-fill {
+  from {
+    stroke-dashoffset: var(--pl-lp-circumference, 113.1);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* ==========================================================================
+   2. Freehand Ink Page Overlay (Hybrid SVG + Transient Active Canvas)
+   ========================================================================== */
+
+.pl-ink-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.pl-ink-svg-highlighter {
+  z-index: 5;
+  mix-blend-mode: multiply;
+}
+
+.pl-ink-svg-pen {
+  z-index: 6;
+}
+
+.pl-ink-interactive-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pl-ink-interactive-layer.is-idle {
+  pointer-events: none;
+}
+
+.pl-ink-interactive-layer.is-active {
+  z-index: 18;
+  pointer-events: auto;
+}
+
+.pl-ink-interactive-layer.is-pen-only {
+  touch-action: pan-x pan-y pinch-zoom;
+}
+
+.pl-ink-interactive-layer.is-all-pointers {
+  touch-action: none;
+}
+
+.pl-ink-interactive-layer.is-tool-pen,
+.pl-ink-interactive-layer.is-tool-highlighter,
+.pl-ink-interactive-layer.is-tool-lasso {
+  cursor: crosshair;
+}
+
+.pl-ink-interactive-layer.is-tool-eraser {
+  cursor: cell;
+}
+
+.pl-ink-active-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pl-ink-active-canvas.is-highlighter-tool {
+  mix-blend-mode: multiply;
+}
+
+/* Dark theme + inverted PDF: keep highlighters glowing & dark ink legible */
+html[data-theme='dark'][data-pdf-invert='true'] .pl-ink-svg-highlighter.is-pdf-layer,
+html[data-theme='dark'][data-pdf-invert='true'] .pl-ink-active-canvas.is-pdf-layer.is-highlighter-tool {
+  mix-blend-mode: screen;
+}
+
+html[data-theme='dark'][data-pdf-invert='true'] .pl-ink-svg-pen.is-pdf-layer,
+html[data-theme='dark'][data-pdf-invert='true'] .pl-ink-active-canvas.is-pdf-layer.is-pen-tool {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+/* Dark theme scratchpad: keep dark ink crisp on dark paper while persisting true colors for white-bg AI PNG */
+html[data-theme='dark'] .pl-ink-svg-highlighter.is-scratchpad-layer,
+html[data-theme='dark'] .pl-ink-active-canvas.is-scratchpad-layer.is-highlighter-tool {
+  mix-blend-mode: screen;
+}
+
+html[data-theme='dark'] .pl-ink-svg-pen.is-scratchpad-layer,
+html[data-theme='dark'] .pl-ink-active-canvas.is-scratchpad-layer.is-pen-tool {
+  filter: invert(0.88) hue-rotate(180deg);
+}
+
+.pl-ink-eraser-cursor {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  margin-left: -12px;
+  margin-top: -12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--danger);
+  background: var(--danger-tint);
+  pointer-events: none;
+}
+
+/* Lasso selection box & anchored action popover */
+.pl-ink-lasso-box {
+  position: absolute;
+  border: 1.8px dashed var(--teal-primary);
+  background: var(--teal-tint);
+  border-radius: 5px;
+  pointer-events: none;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.45);
+}
+
+.pl-ink-lasso-popover {
+  position: fixed;
+  z-index: 162;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 6px;
+  max-width: calc(100vw - 24px);
+  background: var(--popover-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: 11px;
+  box-shadow: var(--shadow-popover);
+}
+
+.pl-ink-lasso-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pl-ink-lasso-btn:hover {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+}
+
+.pl-ink-lasso-btn.is-primary {
+  background: var(--teal-primary);
+  border-color: var(--teal-primary);
+  color: #ffffff;
+}
+
+.pl-ink-lasso-btn.is-primary:hover {
+  background: var(--teal-hover);
+  border-color: var(--teal-hover);
+}
+
+.pl-ink-lasso-btn.is-cancel {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-secondary);
+}
+
+.pl-ink-lasso-btn.is-cancel:hover {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+/* ==========================================================================
+   3. Floating Ink Toolbar Dock
+   ========================================================================== */
+
+.pl-ink-dock-wrap {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 125;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+
+.pl-ink-dock-wrap > * {
+  pointer-events: auto;
+}
+
+.pl-ink-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--popover-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  box-shadow: var(--shadow-popover);
+  max-width: 100%;
+}
+
+.pl-ink-dock-row,
+.pl-ink-dock-subrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pl-ink-dock-subrow {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pl-ink-dock-fab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pl-ink-dock-fab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--popover-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: var(--ink-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--shadow-popover);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pl-ink-dock-fab:hover {
+  background: var(--bg-elevated);
+}
+
+.pl-ink-dock-fab.is-active {
+  background: var(--teal-primary);
+  border-color: var(--teal-primary);
+  color: #ffffff;
+}
+
+.pl-ink-fab-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+}
+
+.pl-ink-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-body);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pl-ink-dock-btn.is-icon-only {
+  width: 32px;
+  padding: 0;
+}
+
+.pl-ink-dock-btn:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+.pl-ink-dock-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.pl-ink-dock-btn.is-active {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+  font-weight: 600;
+}
+
+.pl-ink-dock-btn.is-muted-active {
+  background: var(--bg-muted);
+  color: var(--ink-muted);
+}
+
+.pl-ink-dock-btn.is-amber {
+  background: var(--amber-tint);
+  border-color: var(--amber-border);
+  color: var(--amber-primary);
+  font-weight: 600;
+}
+
+.pl-ink-dock-btn.is-danger-confirm {
+  background: var(--danger-tint);
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+  padding: 0 9px;
+}
+
+.pl-ink-clear-text {
+  font-size: 11.5px;
+}
+
+.pl-ink-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--teal-primary);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pl-ink-dock-fab.is-active .pl-ink-badge {
+  background: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+.pl-ink-divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.pl-ink-palette,
+.pl-ink-widths {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pl-ink-color-dot {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.12s ease, border-color 0.14s ease;
+}
+
+.pl-ink-color-dot::after {
+  content: '';
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--pl-swatch, #1e293b);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+}
+
+.pl-ink-color-dot.is-highlighter::after {
+  opacity: 0.78;
+}
+
+.pl-ink-color-dot.is-sm {
+  width: 22px;
+  height: 22px;
+}
+
+.pl-ink-color-dot.is-sm::after {
+  width: 14px;
+  height: 14px;
+}
+
+.pl-ink-color-dot:hover {
+  transform: scale(1.08);
+}
+
+.pl-ink-color-dot.is-selected {
+  border-color: var(--teal-primary);
+  background: var(--teal-tint);
+}
+
+.pl-ink-width-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.pl-ink-width-btn.is-sm {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.pl-ink-width-btn:hover {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+.pl-ink-width-btn.is-selected {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+  font-weight: 600;
+}
+
+.pl-ink-width-dot {
+  border-radius: 999px;
+  background: currentColor;
+  display: inline-block;
+}
+
+.pl-ink-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pl-ink-chip-btn.is-active {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+  font-weight: 600;
+}
+
+.pl-ink-exit-btn {
+  margin-left: auto;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pl-ink-exit-btn:hover {
+  background: var(--btn-hover-bg);
+}
+
+/* 1-tap third-party passive stylus fallback banner */
+.pl-ink-fallback-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--popover-bg);
+  border: 1px solid var(--amber-border);
+  box-shadow: var(--shadow-popover);
+  max-width: 100%;
+}
+
+.pl-ink-fallback-action {
+  border: none;
+  background: transparent;
+  color: var(--amber-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+
+.pl-ink-fallback-action:hover {
+  text-decoration: underline;
+}
+
+.pl-ink-fallback-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pl-ink-fallback-close:hover {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+/* ==========================================================================
+   4. Per-Page Formula Derivation Scratchpad Panel
+   ========================================================================== */
+
+.pl-scratchpad-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-paper);
+  color: var(--ink-primary);
+  overflow: hidden;
+}
+
+.pl-scratchpad-panel.is-embedded {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+}
+
+.pl-scratchpad-panel.is-drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 118;
+  width: min(520px, 92%);
+  border-left: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+}
+
+.pl-scratchpad-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--header-sub-bg);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.pl-scratchpad-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pl-scratchpad-page-pill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--teal-tint);
+  border: 1px solid var(--teal-border);
+  color: var(--teal-primary);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.pl-scratchpad-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.pl-scratchpad-count {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.pl-scratchpad-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.pl-scratchpad-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  color: var(--ink-body);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pl-scratchpad-action-btn:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.pl-scratchpad-action-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.pl-scratchpad-action-btn.is-primary {
+  background: var(--teal-primary);
+  border-color: var(--teal-primary);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.pl-scratchpad-action-btn.is-primary:hover:not(:disabled) {
+  background: var(--teal-hover);
+  border-color: var(--teal-hover);
+  color: #ffffff;
+}
+
+.pl-scratchpad-action-btn.is-danger-confirm {
+  background: var(--danger-tint);
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.pl-scratchpad-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.pl-scratchpad-close-btn:hover {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+.pl-scratchpad-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.pl-scratchpad-toolgroup,
+.pl-scratchpad-right-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.pl-scratchpad-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.pl-scratchpad-mini-btn:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+.pl-scratchpad-mini-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.pl-scratchpad-mini-btn.is-active {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+}
+
+.pl-scratchpad-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pl-scratchpad-mode-btn.is-amber {
+  background: var(--amber-tint);
+  border-color: var(--amber-border);
+  color: var(--amber-primary);
+}
+
+.pl-scratchpad-pattern-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--seg-track-bg);
+}
+
+.pl-scratchpad-pattern-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pl-scratchpad-pattern-btn.is-active {
+  background: var(--seg-active-bg);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: var(--seg-active-shadow);
+}
+
+.pl-scratchpad-fallback-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--amber-tint);
+  border-bottom: 1px solid var(--amber-border);
+  flex-shrink: 0;
+}
+
+.pl-scratchpad-canvas-wrap {
+  flex: 1;
+  min-height: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-desk);
+}
+
+.pl-scratchpad-stage {
+  position: relative;
+  flex: 1;
+  min-height: 260px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-paper);
+  box-shadow: var(--shadow-sheet);
+  overflow: hidden;
+}
+
+.pl-scratchpad-stage.is-pattern-dots {
+  background-image: radial-gradient(circle, var(--border-strong) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: 10px 10px;
+}
+
+.pl-scratchpad-stage.is-pattern-grid {
+  background-image:
+    linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.pl-scratchpad-stage.is-pattern-blank {
+  background-image: none;
+}
+
+.pl-scratchpad-empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px;
+  text-align: center;
+  pointer-events: none;
+  color: var(--ink-muted);
+}
+
+.pl-scratchpad-empty-hint span {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.pl-scratchpad-empty-hint small {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+/* ==========================================================================
+   5. iPad / Coarse-Pointer Touch Ergonomics (>= 36px touch targets)
+   ========================================================================== */
+
+@media (pointer: coarse) {
+  .pl-ink-dock-btn,
+  .pl-ink-dock-btn.is-icon-only,
+  .pl-ink-dock-fab,
+  .pl-ink-lasso-btn,
+  .pl-ink-chip-btn,
+  .pl-ink-exit-btn,
+  .pl-ink-width-btn,
+  .pl-scratchpad-action-btn,
+  .pl-scratchpad-mini-btn,
+  .pl-scratchpad-close-btn,
+  .pl-scratchpad-mode-btn {
+    min-height: 36px;
+  }
+
+  .pl-ink-dock-btn.is-icon-only,
+  .pl-scratchpad-mini-btn,
+  .pl-scratchpad-close-btn {
+    min-width: 36px;
+  }
+
+  .pl-ink-color-dot,
+  .pl-ink-color-dot.is-sm {
+    width: 36px;
+    height: 36px;
+  }
+
+  .pl-ink-color-dot::after,
+  .pl-ink-color-dot.is-sm::after {
+    width: 20px;
+    height: 20px;
+  }
+
+  .pl-scratchpad-pattern-btn {
+    min-height: 32px;
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 900px) {
+  .pl-ink-dock-wrap {
+    left: 10px;
+    bottom: 12px;
+    max-width: calc(100% - 20px);
+  }
+
+  .pl-ink-btn-label {
+    display: none;
+  }
+}

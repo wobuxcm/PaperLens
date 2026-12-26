@@ -25,18 +25,38 @@ import {
   uploadPaper,
 } from './api/client';
 import {
+  bulkDeleteInkStrokes,
   createHighlight,
+  createInkStrokes,
   deleteHighlight,
+  deleteInkStroke,
   listHighlights,
+  listInkStrokes,
+  pageImage,
   patchHighlight,
   type GlobalSearchHit,
   type HighlightCreateInput,
   type HighlightItem,
   type HighlightPatchInput,
+  type InkLayer,
+  type InkStrokeBulkDeleteInput,
+  type InkStrokeCreateInput,
+  type InkStrokeItem,
   type Jump,
   type SaveCard,
   type ToolTarget,
 } from './research/api';
+import { createStrokeId } from './utils/inkGeometry';
+import type {
+  InkActiveTool,
+  InkInputMode,
+  InkLassoActionPayload,
+  InkLassoActionType,
+} from './components/InkPageOverlay';
+import {
+  loadInkToolbarPrefs,
+  type InkWidthPreset,
+} from './components/InkFloatingToolbar';
 import { useVocabulary } from './research/useVocabulary';
 import { LibraryEditor } from './research/LibraryTools';
 import { NoteSync } from './utils/noteSync';
@@ -131,6 +151,64 @@ const SymbolGlossaryDrawer = React.lazy(() =>
 );
 
 type NotesPanelTab = 'digest' | 'cards' | 'highlights' | 'edit' | 'preview';
+
+type InkHistoryEntry =
+  | { kind: 'add'; strokes: InkStrokeItem[] }
+  | { kind: 'remove'; strokes: InkStrokeItem[] };
+
+const MAX_INK_HISTORY = 60;
+
+function toInkCreateInput(stroke: InkStrokeItem): InkStrokeCreateInput {
+  return {
+    id: stroke.id,
+    page_num: stroke.page_num,
+    layer: stroke.layer,
+    tool: stroke.tool,
+    color: stroke.color,
+    width: stroke.width,
+    opacity: stroke.opacity,
+    points: stroke.points,
+    bbox: stroke.bbox,
+  };
+}
+
+function mergeInkStrokesOrdered(
+  existing: InkStrokeItem[],
+  toRestore: InkStrokeItem[],
+): InkStrokeItem[] {
+  const existingIds = new Set(existing.map((s) => s.id));
+  const additions = toRestore.filter((s) => !existingIds.has(s.id));
+  if (additions.length === 0) {
+    return existing;
+  }
+  return [...existing, ...additions].sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+async function persistCreateInkStrokesChunked(
+  paperId: string,
+  items: InkStrokeCreateInput[],
+): Promise<InkStrokeItem[]> {
+  const created: InkStrokeItem[] = [];
+  for (let i = 0; i < items.length; i += 100) {
+    const chunk = items.slice(i, i + 100);
+    const res = await createInkStrokes(paperId, chunk);
+    created.push(...res);
+  }
+  return created;
+}
+
+async function persistDeleteInkStrokesByIds(paperId: string, strokeIds: string[]): Promise<void> {
+  if (strokeIds.length === 0) {
+    return;
+  }
+  if (strokeIds.length === 1 && strokeIds[0]) {
+    await deleteInkStroke(paperId, strokeIds[0]);
+    return;
+  }
+  for (let i = 0; i < strokeIds.length; i += 500) {
+    await bulkDeleteInkStrokes(paperId, { stroke_ids: strokeIds.slice(i, i + 500) });
+  }
+}
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
@@ -350,6 +428,36 @@ export const App: React.FC = () => {
   // Upgrade 1: Persistent PDF highlights
   const [highlights, setHighlights] = useState<HighlightItem[]>([]);
   const [focusedHighlight, setFocusedHighlight] = useState<{ id: string; pageNum: number; nonce: number } | null>(null);
+
+  // Scheme 2: Persistent freehand ink & per-page scratchpad state (shared across View C & View A)
+  const [inkStrokes, setInkStrokes] = useState<InkStrokeItem[]>([]);
+  const inkStrokesRef = useRef<InkStrokeItem[]>([]);
+  inkStrokesRef.current = inkStrokes;
+  const [inkUndoStack, setInkUndoStack] = useState<InkHistoryEntry[]>([]);
+  const [inkRedoStack, setInkRedoStack] = useState<InkHistoryEntry[]>([]);
+  const inkUndoStackRef = useRef<InkHistoryEntry[]>([]);
+  inkUndoStackRef.current = inkUndoStack;
+  const inkRedoStackRef = useRef<InkHistoryEntry[]>([]);
+  inkRedoStackRef.current = inkRedoStack;
+  const inkWritesRef = useRef(new Map<string, Promise<unknown>>());
+
+  const [initialInkPrefs] = useState(loadInkToolbarPrefs);
+  const [inkTool, setInkTool] = useState<InkActiveTool>(initialInkPrefs.tool);
+  const [inkPenColor, setInkPenColor] = useState<string>(initialInkPrefs.penColor);
+  const [inkHighlighterColor, setInkHighlighterColor] = useState<string>(
+    initialInkPrefs.highlighterColor,
+  );
+  const [inkWidthPreset, setInkWidthPreset] = useState<InkWidthPreset>(initialInkPrefs.widthPreset);
+  const [inkInputMode, setInkInputMode] = useState<InkInputMode>(initialInkPrefs.inputMode);
+  const [inkStraightenHighlighter, setInkStraightenHighlighter] = useState<boolean>(
+    initialInkPrefs.straightenHighlighter,
+  );
+  const [inkVisible, setInkVisible] = useState<boolean>(initialInkPrefs.inkVisible);
+  const [inkToolbarCollapsed, setInkToolbarCollapsed] = useState<boolean>(
+    initialInkPrefs.collapsed,
+  );
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
+  const [showInkTouchFallbackHint, setShowInkTouchFallbackHint] = useState(false);
 
   // Runtime API settings & non-secret server LLM preferences
   const [apiSettings, setApiSettings] = useState<ApiSettings>(() => loadApiSettings());
@@ -913,6 +1021,18 @@ export const App: React.FC = () => {
                 setHighlights([]);
               }
             });
+
+          void listInkStrokes(paperId)
+            .then((items) => {
+              if (loadToken === paperLoadTokenRef.current) {
+                setInkStrokes(items);
+              }
+            })
+            .catch(() => {
+              if (loadToken === paperLoadTokenRef.current) {
+                setInkStrokes([]);
+              }
+            });
         }
         setPapers((prev) => {
           const exists = prev.some((p) => p.id === detail.paper.id);
@@ -1019,6 +1139,11 @@ export const App: React.FC = () => {
     setPinnedDockOpen(false);
     setHighlights([]);
     setFocusedHighlight(null);
+    setInkStrokes([]);
+    setInkUndoStack([]);
+    setInkRedoStack([]);
+    setScratchpadOpen(false);
+    setShowInkTouchFallbackHint(false);
     setOutlineItems([]);
     setReferences(null);
     setHeaderFooterSeqIds(new Set());
@@ -2699,6 +2824,329 @@ export const App: React.FC = () => {
     [activePaper, activeView, readingSync, applyViewTransitionSidebar],
   );
 
+  const enqueueInkWrite = useCallback(
+    <T,>(paperId: string, run: () => Promise<T>): Promise<T> => {
+      const queue = inkWritesRef.current;
+      const prior = queue.get(paperId);
+      const task = prior ? prior.then(run, run) : run();
+      queue.set(paperId, task);
+      const release = (): void => {
+        if (queue.get(paperId) === task) {
+          queue.delete(paperId);
+        }
+      };
+      void task.then(release, release);
+      return task;
+    },
+    [],
+  );
+
+  const handleInkToolChange = useCallback((nextTool: InkActiveTool): void => {
+    setInkTool(nextTool);
+    if (nextTool !== 'off') {
+      setInkVisible(true);
+    }
+  }, []);
+
+  const handleInkInputModeChange = useCallback((nextMode: InkInputMode): void => {
+    setInkInputMode(nextMode);
+    if (nextMode === 'all_pointers') {
+      setShowInkTouchFallbackHint(false);
+    }
+  }, []);
+
+  const handleToggleInkVisible = useCallback((): void => {
+    setInkVisible((prev) => !prev);
+  }, []);
+
+  const handleToggleScratchpad = useCallback((): void => {
+    setScratchpadOpen((prev) => !prev);
+  }, []);
+
+  const handleCreateInkStroke = useCallback(
+    (input: InkStrokeCreateInput): void => {
+      const paperId = activePaper?.id;
+      if (!paperId) {
+        return;
+      }
+      const strokeId = input.id ?? createStrokeId();
+      const normalizedInput: InkStrokeCreateInput = { ...input, id: strokeId };
+      const optimistic: InkStrokeItem = {
+        id: strokeId,
+        paper_id: paperId,
+        page_num: normalizedInput.page_num,
+        layer: normalizedInput.layer,
+        tool: normalizedInput.tool,
+        color: normalizedInput.color,
+        width: normalizedInput.width,
+        opacity: normalizedInput.opacity,
+        points: normalizedInput.points,
+        bbox: normalizedInput.bbox,
+        created_at: new Date().toISOString(),
+      };
+      const historyEntry: InkHistoryEntry = { kind: 'add', strokes: [optimistic] };
+
+      setInkStrokes((prev) => [...prev.filter((s) => s.id !== strokeId), optimistic]);
+      setInkUndoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), historyEntry]);
+      setInkRedoStack([]);
+
+      void enqueueInkWrite(paperId, () => createInkStrokes(paperId, [normalizedInput]))
+        .then((saved) => {
+          const persisted = saved[0];
+          if (!persisted || activeNoteId.current !== paperId) {
+            return;
+          }
+          setInkStrokes((prev) =>
+            prev.map((item) => (item.id === persisted.id ? persisted : item)),
+          );
+        })
+        .catch((err: unknown) => {
+          if (activeNoteId.current === paperId) {
+            setInkStrokes((prev) => prev.filter((item) => item.id !== strokeId));
+            setInkUndoStack((prev) =>
+              prev[prev.length - 1] === historyEntry ? prev.slice(0, -1) : prev,
+            );
+          }
+          const msg = err instanceof Error ? err.message : '保存手写笔迹失败';
+          notify('error', '保存手写笔迹失败', msg);
+        });
+    },
+    [activePaper?.id, enqueueInkWrite, notify],
+  );
+
+  const handleDeleteInkStroke = useCallback(
+    (strokeId: string): void => {
+      const paperId = activePaper?.id;
+      if (!paperId) {
+        return;
+      }
+      const existing = inkStrokesRef.current.find((s) => s.id === strokeId);
+      if (!existing) {
+        return;
+      }
+      const historyEntry: InkHistoryEntry = { kind: 'remove', strokes: [existing] };
+
+      setInkStrokes((prev) => prev.filter((s) => s.id !== strokeId));
+      setInkUndoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), historyEntry]);
+      setInkRedoStack([]);
+
+      void enqueueInkWrite(paperId, () => deleteInkStroke(paperId, strokeId)).catch(
+        (err: unknown) => {
+          if (activeNoteId.current === paperId) {
+            setInkStrokes((prev) => mergeInkStrokesOrdered(prev, [existing]));
+            setInkUndoStack((prev) =>
+              prev[prev.length - 1] === historyEntry ? prev.slice(0, -1) : prev,
+            );
+          }
+          const msg = err instanceof Error ? err.message : '擦除手写笔迹失败';
+          notify('error', '擦除手写笔迹失败', msg);
+        },
+      );
+    },
+    [activePaper?.id, enqueueInkWrite, notify],
+  );
+
+  const handleBulkDeleteInkStrokes = useCallback(
+    (input: InkStrokeBulkDeleteInput): void => {
+      const paperId = activePaper?.id;
+      if (!paperId) {
+        return;
+      }
+      const idSet = input.stroke_ids ? new Set(input.stroke_ids) : null;
+      const removed = inkStrokesRef.current.filter((s) => {
+        if (idSet && !idSet.has(s.id)) {
+          return false;
+        }
+        if (input.page_num !== undefined && s.page_num !== input.page_num) {
+          return false;
+        }
+        if (input.layer !== undefined && s.layer !== input.layer) {
+          return false;
+        }
+        return true;
+      });
+      if (removed.length === 0) {
+        return;
+      }
+      const removedIds = new Set(removed.map((s) => s.id));
+      const historyEntry: InkHistoryEntry = { kind: 'remove', strokes: removed };
+
+      setInkStrokes((prev) => prev.filter((s) => !removedIds.has(s.id)));
+      setInkUndoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), historyEntry]);
+      setInkRedoStack([]);
+
+      void enqueueInkWrite(paperId, () => bulkDeleteInkStrokes(paperId, input))
+        .then(() => {
+          if (activeNoteId.current !== paperId) {
+            return;
+          }
+          const label = input.layer === 'scratchpad' ? '草稿' : '手写笔迹';
+          const pageLabel = input.page_num ? `第 ${input.page_num} 页` : '选中';
+          notify('info', `已清空${pageLabel}${label}（可点击撤销恢复）`);
+        })
+        .catch((err: unknown) => {
+          if (activeNoteId.current === paperId) {
+            setInkStrokes((prev) => mergeInkStrokesOrdered(prev, removed));
+            setInkUndoStack((prev) =>
+              prev[prev.length - 1] === historyEntry ? prev.slice(0, -1) : prev,
+            );
+          }
+          const msg = err instanceof Error ? err.message : '清空手写笔迹失败';
+          notify('error', '清空手写笔迹失败', msg);
+        });
+    },
+    [activePaper?.id, enqueueInkWrite, notify],
+  );
+
+  const handleClearInkPage = useCallback(
+    (pageNum: number, layer: InkLayer): void => {
+      handleBulkDeleteInkStrokes({ page_num: pageNum, layer });
+    },
+    [handleBulkDeleteInkStrokes],
+  );
+
+  const handleUndoInk = useCallback((): void => {
+    const paperId = activePaper?.id;
+    const stack = inkUndoStackRef.current;
+    if (!paperId || stack.length === 0) {
+      return;
+    }
+    const entry = stack[stack.length - 1];
+    if (!entry) {
+      return;
+    }
+    setInkUndoStack((prev) => prev.slice(0, -1));
+    setInkRedoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), entry]);
+
+    if (entry.kind === 'add') {
+      const ids = entry.strokes.map((s) => s.id);
+      const idSet = new Set(ids);
+      setInkStrokes((prev) => prev.filter((s) => !idSet.has(s.id)));
+      void enqueueInkWrite(paperId, () => persistDeleteInkStrokesByIds(paperId, ids)).catch(
+        (err: unknown) => {
+          if (activeNoteId.current === paperId) {
+            setInkStrokes((prev) => mergeInkStrokesOrdered(prev, entry.strokes));
+            setInkRedoStack((prev) => (prev[prev.length - 1] === entry ? prev.slice(0, -1) : prev));
+            setInkUndoStack((prev) => [...prev, entry]);
+          }
+          const msg = err instanceof Error ? err.message : '撤销手写失败';
+          notify('error', '撤销手写失败', msg);
+        },
+      );
+      return;
+    }
+
+    setInkStrokes((prev) => mergeInkStrokesOrdered(prev, entry.strokes));
+    void enqueueInkWrite(paperId, () =>
+      persistCreateInkStrokesChunked(paperId, entry.strokes.map(toInkCreateInput)),
+    ).catch((err: unknown) => {
+      if (activeNoteId.current === paperId) {
+        const idSet = new Set(entry.strokes.map((s) => s.id));
+        setInkStrokes((prev) => prev.filter((s) => !idSet.has(s.id)));
+        setInkRedoStack((prev) => (prev[prev.length - 1] === entry ? prev.slice(0, -1) : prev));
+        setInkUndoStack((prev) => [...prev, entry]);
+      }
+      const msg = err instanceof Error ? err.message : '恢复手写笔迹失败';
+      notify('error', '恢复手写笔迹失败', msg);
+    });
+  }, [activePaper?.id, enqueueInkWrite, notify]);
+
+  const handleRedoInk = useCallback((): void => {
+    const paperId = activePaper?.id;
+    const stack = inkRedoStackRef.current;
+    if (!paperId || stack.length === 0) {
+      return;
+    }
+    const entry = stack[stack.length - 1];
+    if (!entry) {
+      return;
+    }
+    setInkRedoStack((prev) => prev.slice(0, -1));
+    setInkUndoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), entry]);
+
+    if (entry.kind === 'add') {
+      setInkStrokes((prev) => mergeInkStrokesOrdered(prev, entry.strokes));
+      void enqueueInkWrite(paperId, () =>
+        persistCreateInkStrokesChunked(paperId, entry.strokes.map(toInkCreateInput)),
+      ).catch((err: unknown) => {
+        if (activeNoteId.current === paperId) {
+          const idSet = new Set(entry.strokes.map((s) => s.id));
+          setInkStrokes((prev) => prev.filter((s) => !idSet.has(s.id)));
+          setInkUndoStack((prev) => (prev[prev.length - 1] === entry ? prev.slice(0, -1) : prev));
+          setInkRedoStack((prev) => [...prev, entry]);
+        }
+        const msg = err instanceof Error ? err.message : '重做手写失败';
+        notify('error', '重做手写失败', msg);
+      });
+      return;
+    }
+
+    const ids = entry.strokes.map((s) => s.id);
+    const idSet = new Set(ids);
+    setInkStrokes((prev) => prev.filter((s) => !idSet.has(s.id)));
+    void enqueueInkWrite(paperId, () => persistDeleteInkStrokesByIds(paperId, ids)).catch(
+      (err: unknown) => {
+        if (activeNoteId.current === paperId) {
+          setInkStrokes((prev) => mergeInkStrokesOrdered(prev, entry.strokes));
+          setInkUndoStack((prev) => (prev[prev.length - 1] === entry ? prev.slice(0, -1) : prev));
+          setInkRedoStack((prev) => [...prev, entry]);
+        }
+        const msg = err instanceof Error ? err.message : '重做擦除失败';
+        notify('error', '重做擦除失败', msg);
+      },
+    );
+  }, [activePaper?.id, enqueueInkWrite, notify]);
+
+  // Keyboard Ctrl/Cmd+Z & Ctrl/Cmd+Shift+Z / Ctrl+Y undo/redo while freehand ink or scratchpad is active
+  useEffect(() => {
+    if (!activePaper || (inkTool === 'off' && !scratchpadOpen)) {
+      return;
+    }
+    const anyModalOpen =
+      translationModalOpen ||
+      glossaryModalOpen ||
+      apiSettingsModalOpen ||
+      ipadModalOpen ||
+      zoteroGuideOpen ||
+      zoteroSyncModalOpen ||
+      tool !== null ||
+      editingPaper !== null ||
+      quickNoteDraft !== null;
+    if (anyModalOpen) {
+      return;
+    }
+    const handleInkKeyDown = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || isTypingElement(e.target)) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndoInk();
+      } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+        e.preventDefault();
+        handleRedoInk();
+      }
+    };
+    window.addEventListener('keydown', handleInkKeyDown);
+    return () => window.removeEventListener('keydown', handleInkKeyDown);
+  }, [
+    activePaper,
+    inkTool,
+    scratchpadOpen,
+    translationModalOpen,
+    glossaryModalOpen,
+    apiSettingsModalOpen,
+    ipadModalOpen,
+    zoteroGuideOpen,
+    zoteroSyncModalOpen,
+    tool,
+    editingPaper,
+    quickNoteDraft,
+    handleUndoInk,
+    handleRedoInk,
+  ]);
+
   const closeSidebarOnMobile = useCallback((): void => {
     if (typeof window !== 'undefined' && window.innerWidth <= 1024) {
       setSidebarOpen(false);
@@ -2730,6 +3178,126 @@ export const App: React.FC = () => {
     openTool({ panel:'ask', draft: { x:0, y:0, pageNum:equation.page_num,
       sourceText:equation.text, equation, blockId:equation.block_id ?? undefined,
       seqId:sentences.find(s => s.block_id === equation.block_id)?.seq_id } });
+  };
+
+  const askSentenceDraft = (draft: QuickNoteDraft) => {
+    openTool({ panel: 'ask', draft });
+  };
+
+  const extractFallbackTextForBox = (
+    pageNum: number,
+    bbox: [number, number, number, number],
+  ): string => {
+    const size = pageSizes[String(pageNum)];
+    if (!size || size.width <= 0 || size.height <= 0) {
+      return '';
+    }
+    const [x0, y0, x1, y1] = bbox;
+    const matched = blocks
+      .filter((b) => b.page_num === pageNum && b.block_type !== 'figure')
+      .filter((b) => {
+        const bx0 = b.bbox[0] / size.width;
+        const by0 = b.bbox[1] / size.height;
+        const bx1 = b.bbox[2] / size.width;
+        const by1 = b.bbox[3] / size.height;
+        return Math.min(x1, bx1) > Math.max(x0, bx0) && Math.min(y1, by1) > Math.max(y0, by0);
+      })
+      .sort((a, b) => a.block_index - b.block_index);
+    const text = matched
+      .map((b) => b.source_text.trim())
+      .filter((t) => t.length > 0)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return text.length > 800 ? `${text.slice(0, 799).trimEnd()}…` : text;
+  };
+
+  const handleLassoAction = (
+    action: InkLassoActionType,
+    payload: InkLassoActionPayload,
+    extractedText?: string,
+  ): void => {
+    if (!activePaper) {
+      return;
+    }
+    const resolvedText =
+      (extractedText ?? '').trim() || extractFallbackTextForBox(payload.pageNum, payload.bbox);
+
+    if (action === 'ask') {
+      openTool({
+        panel: 'ask',
+        box: payload.bbox,
+        annotatedImageUrl: payload.annotatedImageUrl ?? undefined,
+        draft: {
+          x: 0,
+          y: 0,
+          pageNum: payload.pageNum,
+          sourceText: resolvedText,
+        },
+      });
+      return;
+    }
+
+    if (action === 'recognition') {
+      openTool({
+        panel: 'recognition',
+        box: payload.bbox,
+        draft: {
+          x: 0,
+          y: 0,
+          pageNum: payload.pageNum,
+          sourceText: '',
+        },
+      });
+      return;
+    }
+
+    const cropUrl = pageImage(activePaper.id, payload.pageNum, payload.bbox);
+    const noteCard = formatQuickNoteMarkdown({
+      category: 'quote',
+      pageNum: payload.pageNum,
+      thought: `圈选区域截图笔记\n![P.${payload.pageNum} 圈选截图](${cropUrl})`,
+      sourceText: resolvedText || undefined,
+    });
+    setNotesOpen(true);
+    void appendNoteMarkdown(
+      noteCard,
+      `已将 P.${payload.pageNum} 圈选区域记入笔记`,
+      '已附轻量化原页裁图链接与页码锚点',
+    );
+  };
+
+  const handleAskScratchpad = (pageNum: number, dataUrl: string): void => {
+    openTool({
+      panel: 'ask',
+      annotatedImageUrl: dataUrl,
+      draft: {
+        x: 0,
+        y: 0,
+        pageNum,
+        sourceText: '请识别我在草稿纸上的手写公式/推导过程，转为标准 LaTeX 并解释关键步骤。',
+      },
+    });
+  };
+
+  const handleSaveScratchpadToNote = (pageNum: number, _dataUrl: string): void => {
+    if (!activePaper) {
+      return;
+    }
+    const strokeCount = inkStrokesRef.current.filter(
+      (s) => s.layer === 'scratchpad' && s.page_num === pageNum,
+    ).length;
+    const noteCard = formatQuickNoteMarkdown({
+      category: 'method',
+      pageNum,
+      thought: `推公式草稿纸推导记录（P.${pageNum} · 共 ${strokeCount} 笔）\n手写草稿已自动按页保存于本地，点击页码回跳后打开草稿纸可继续推导或一键转 LaTeX。`,
+    });
+    setNotesOpen(true);
+    void appendNoteMarkdown(
+      noteCard,
+      `已将 P.${pageNum} 草稿记录记入笔记`,
+      '点击右侧卡片页码即可回到对应页面打开草稿纸',
+    );
   };
 
   const handleAskSymbol = (item: PaperSymbolItem): void => {
@@ -2968,6 +3536,39 @@ export const App: React.FC = () => {
                 onAppendHighlightToNote={handleAppendHighlightToNote}
                 cropMargins={cropMargins}
                 onToggleCropMargins={handleToggleCropMargins}
+                inkStrokes={inkStrokes}
+                inkTool={inkTool}
+                inkPenColor={inkPenColor}
+                inkHighlighterColor={inkHighlighterColor}
+                inkWidthPreset={inkWidthPreset}
+                inkInputMode={inkInputMode}
+                inkStraightenHighlighter={inkStraightenHighlighter}
+                inkVisible={inkVisible}
+                inkToolbarCollapsed={inkToolbarCollapsed}
+                scratchpadOpen={scratchpadOpen}
+                canUndoInk={inkUndoStack.length > 0}
+                canRedoInk={inkRedoStack.length > 0}
+                showInkTouchFallbackHint={showInkTouchFallbackHint}
+                onInkToolChange={handleInkToolChange}
+                onInkPenColorChange={setInkPenColor}
+                onInkHighlighterColorChange={setInkHighlighterColor}
+                onInkWidthPresetChange={setInkWidthPreset}
+                onInkInputModeChange={handleInkInputModeChange}
+                onInkStraightenHighlighterChange={setInkStraightenHighlighter}
+                onToggleInkVisible={handleToggleInkVisible}
+                onInkToolbarCollapsedChange={setInkToolbarCollapsed}
+                onToggleScratchpad={handleToggleScratchpad}
+                onSetScratchpadOpen={setScratchpadOpen}
+                onCommitInkStroke={handleCreateInkStroke}
+                onDeleteInkStroke={handleDeleteInkStroke}
+                onClearInkPage={handleClearInkPage}
+                onUndoInk={handleUndoInk}
+                onRedoInk={handleRedoInk}
+                onLassoAction={handleLassoAction}
+                onAskScratchpad={handleAskScratchpad}
+                onSaveScratchpadToNote={handleSaveScratchpadToNote}
+                onInkTouchFallbackHint={() => setShowInkTouchFallbackHint(true)}
+                onDismissInkTouchFallbackHint={() => setShowInkTouchFallbackHint(false)}
               />
             ) : activeView === 'bilingual' && activePaper ? (
               <BilingualView
@@ -3002,6 +3603,7 @@ export const App: React.FC = () => {
                 onAddToNotes={handleAddToNotes}
                 onOpenQuickNote={setQuickNoteDraft}
                 onAskEquation={askEquation}
+                onAskSentence={askSentenceDraft}
                 onTogglePinReference={handleTogglePinReference}
                 onHoverReference={handleHoverReference}
                 onLeaveReference={handleLeaveReference}
@@ -3014,6 +3616,39 @@ export const App: React.FC = () => {
                 onStopStreamingTranslate={handleStopStreamingTranslate}
                 zenMode={zenMode}
                 onToggleZenMode={handleToggleZenMode}
+                inkStrokes={inkStrokes}
+                inkTool={inkTool}
+                inkPenColor={inkPenColor}
+                inkHighlighterColor={inkHighlighterColor}
+                inkWidthPreset={inkWidthPreset}
+                inkInputMode={inkInputMode}
+                inkStraightenHighlighter={inkStraightenHighlighter}
+                inkVisible={inkVisible}
+                inkToolbarCollapsed={inkToolbarCollapsed}
+                scratchpadOpen={scratchpadOpen}
+                canUndoInk={inkUndoStack.length > 0}
+                canRedoInk={inkRedoStack.length > 0}
+                showInkTouchFallbackHint={showInkTouchFallbackHint}
+                onInkToolChange={handleInkToolChange}
+                onInkPenColorChange={setInkPenColor}
+                onInkHighlighterColorChange={setInkHighlighterColor}
+                onInkWidthPresetChange={setInkWidthPreset}
+                onInkInputModeChange={handleInkInputModeChange}
+                onInkStraightenHighlighterChange={setInkStraightenHighlighter}
+                onToggleInkVisible={handleToggleInkVisible}
+                onInkToolbarCollapsedChange={setInkToolbarCollapsed}
+                onToggleScratchpad={handleToggleScratchpad}
+                onSetScratchpadOpen={setScratchpadOpen}
+                onCommitInkStroke={handleCreateInkStroke}
+                onDeleteInkStroke={handleDeleteInkStroke}
+                onClearInkPage={handleClearInkPage}
+                onUndoInk={handleUndoInk}
+                onRedoInk={handleRedoInk}
+                onLassoAction={handleLassoAction}
+                onAskScratchpad={handleAskScratchpad}
+                onSaveScratchpadToNote={handleSaveScratchpadToNote}
+                onInkTouchFallbackHint={() => setShowInkTouchFallbackHint(true)}
+                onDismissInkTouchFallbackHint={() => setShowInkTouchFallbackHint(false)}
               />
             ) : (
               <ReflowView key={activePaper?.id ?? 'empty'}
