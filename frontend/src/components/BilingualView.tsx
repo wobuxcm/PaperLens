@@ -1028,6 +1028,8 @@ export interface BilingualViewProps {
   onSetScratchpadOpen?: (open: boolean) => void;
   onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
   onDeleteInkStroke?: (strokeId: string) => void;
+  onUpdateInkStrokes?: (nextStrokes: InkStrokeItem[], prevStrokes: InkStrokeItem[]) => void;
+  onDeleteInkStrokes?: (strokeIds: string[]) => void;
   onClearInkPage?: (pageNum: number, layer: InkLayer) => void;
   onUndoInk?: () => void;
   onRedoInk?: () => void;
@@ -1035,6 +1037,11 @@ export interface BilingualViewProps {
     action: InkLassoActionType,
     payload: InkLassoActionPayload,
     extractedText?: string,
+    extractedMeta?: {
+      translatedText?: string;
+      blockId?: string | null;
+      seqId?: string;
+    },
   ) => void;
   onAskScratchpad?: (pageNum: number, dataUrl: string) => void;
   onSaveScratchpadToNote?: (pageNum: number, dataUrl: string) => void;
@@ -1129,6 +1136,8 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   onSetScratchpadOpen,
   onCommitInkStroke,
   onDeleteInkStroke,
+  onUpdateInkStrokes,
+  onDeleteInkStrokes,
   onClearInkPage,
   onUndoInk,
   onRedoInk,
@@ -2817,10 +2826,36 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       if (!onLassoAction) {
         return;
       }
-      const { quoteText } = extractHighlightQuoteAndBlock(payload.pageNum, payload.bbox);
-      onLassoAction(action, payload, quoteText);
+      const { quoteText, blockId } = extractHighlightQuoteAndBlock(payload.pageNum, payload.bbox);
+      const pageSentenceOverlays = sentenceOverlaysByPage.get(payload.pageNum) ?? [];
+      const matchedSentences: SentenceItem[] = [];
+      const seenSeqIds = new Set<string>();
+      for (const item of pageSentenceOverlays) {
+        let overlap = 0;
+        for (const sr of item.rects) {
+          overlap += computeBoxOverlapArea(payload.bbox, sr);
+        }
+        if (overlap > 0 && !seenSeqIds.has(item.sentence.seq_id)) {
+          seenSeqIds.add(item.sentence.seq_id);
+          matchedSentences.push(item.sentence);
+        }
+      }
+      const translatedText = matchedSentences
+        .map((s) => (s.translated_text ?? '').trim())
+        .filter((t) => t.length > 0)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const seqId =
+        matchedSentences[0]?.seq_id ??
+        (blockId ? firstSeqIdByBlockId.get(blockId) : undefined);
+      onLassoAction(action, payload, quoteText, {
+        translatedText: translatedText || undefined,
+        blockId,
+        seqId,
+      });
     },
-    [extractHighlightQuoteAndBlock, onLassoAction],
+    [extractHighlightQuoteAndBlock, sentenceOverlaysByPage, firstSeqIdByBlockId, onLassoAction],
   );
 
   // Draggable vertical divider handler
@@ -3566,6 +3601,8 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             canRedo={canRedoInk}
             onCommitStroke={onCommitInkStroke}
             onDeleteStroke={onDeleteInkStroke}
+            onUpdateStrokes={onUpdateInkStrokes}
+            onDeleteStrokes={onDeleteInkStrokes}
             onClearPage={(p) => onClearInkPage?.(p, 'scratchpad')}
             onUndo={onUndoInk}
             onRedo={onRedoInk}
@@ -5274,6 +5311,8 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             canRedo={canRedoInk}
             onCommitStroke={onCommitInkStroke}
             onDeleteStroke={onDeleteInkStroke}
+            onUpdateStrokes={onUpdateInkStrokes}
+            onDeleteStrokes={onDeleteInkStrokes}
             onClearPage={(p) => onClearInkPage?.(p, 'scratchpad')}
             onUndo={onUndoInk}
             onRedo={onRedoInk}

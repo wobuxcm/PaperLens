@@ -61,6 +61,7 @@ export function hasRealPressureVariation(points: readonly InkPoint[]): boolean {
 export function smoothTimedSamples(
   samples: readonly TimedInkSample[],
   tool: InkTool,
+  opts?: { minStepNorm?: number; velocityScale?: number },
 ): InkPoint[] {
   if (samples.length === 0) {
     return [];
@@ -72,6 +73,10 @@ export function smoothTimedSamples(
     }
     return [[roundCoord(only.x), roundCoord(only.y), tool === 'highlighter' ? 0.5 : 0.55]];
   }
+
+  const minStep = opts?.minStepNorm ?? 0.0012;
+  const minStepSq = minStep * minStep;
+  const velocityScale = opts?.velocityScale ?? 1;
 
   // Filter near-duplicate raw samples while preserving first and last point.
   const filtered: TimedInkSample[] = [];
@@ -85,7 +90,7 @@ export function smoothTimedSamples(
     }
     const dx = cur.x - prev.x;
     const dy = cur.y - prev.y;
-    if (dx * dx + dy * dy >= 0.0000015) {
+    if (dx * dx + dy * dy >= minStepSq) {
       filtered.push(cur);
     }
   }
@@ -130,7 +135,7 @@ export function smoothTimedSamples(
     } else {
       const dist = Math.hypot(cur.x - prev.x, cur.y - prev.y);
       const dt = Math.max(4, cur.t - prev.t);
-      const velocity = dist / dt; // normalized units per ms
+      const velocity = (dist * velocityScale) / dt; // scaled normalized units per ms
       // Slower deliberate strokes -> slightly fuller; faster sweeps -> subtly leaner.
       const velocityWeight = Math.max(0.36, Math.min(0.7, 0.66 - velocity * 140));
       // Subtle calligraphic taper at stroke start and end.
@@ -628,6 +633,224 @@ export function computeLassoBox(points: ReadonlyArray<readonly [number, number]>
   }
 
   return [roundCoord(minX), roundCoord(minY), roundCoord(maxX), roundCoord(maxY)];
+}
+
+function isPointInPolygon(
+  x: number,
+  y: number,
+  polygon: ReadonlyArray<readonly [number, number]>,
+): boolean {
+  let inside = false;
+  const n = polygon.length;
+  for (let i = 0, j = n - 1; i < n; j = i, i += 1) {
+    const pi = polygon[i];
+    const pj = polygon[j];
+    if (!pi || !pj) continue;
+    const xi = pi[0];
+    const yi = pi[1];
+    const xj = pj[0];
+    const yj = pj[1];
+    const intersects =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersects) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function ccw(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
+  return (cy - ay) * (bx - ax) - (by - ay) * (cx - ax);
+}
+
+function onSegment(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  px: number,
+  py: number,
+): boolean {
+  return (
+    px >= Math.min(ax, bx) - 1e-9 &&
+    px <= Math.max(ax, bx) + 1e-9 &&
+    py >= Math.min(ay, by) - 1e-9 &&
+    py <= Math.max(ay, by) + 1e-9
+  );
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): boolean {
+  const o1 = ccw(ax, ay, bx, by, cx, cy);
+  const o2 = ccw(ax, ay, bx, by, dx, dy);
+  const o3 = ccw(cx, cy, dx, dy, ax, ay);
+  const o4 = ccw(cx, cy, dx, dy, bx, by);
+
+  if (((o1 > 0 && o2 < 0) || (o1 < 0 && o2 > 0)) && ((o3 > 0 && o4 < 0) || (o3 < 0 && o4 > 0))) {
+    return true;
+  }
+  if (Math.abs(o1) < 1e-10 && onSegment(ax, ay, bx, by, cx, cy)) return true;
+  if (Math.abs(o2) < 1e-10 && onSegment(ax, ay, bx, by, dx, dy)) return true;
+  if (Math.abs(o3) < 1e-10 && onSegment(cx, cy, dx, dy, ax, ay)) return true;
+  if (Math.abs(o4) < 1e-10 && onSegment(cx, cy, dx, dy, bx, by)) return true;
+  return false;
+}
+
+/**
+ * Select all strokes whose points or segments fall inside or intersect a normalized lasso polygon.
+ */
+export function selectStrokesInLasso(
+  strokes: readonly InkStrokeItem[],
+  polygonNorm: ReadonlyArray<readonly [number, number]>,
+): InkStrokeItem[] {
+  if (strokes.length === 0 || polygonNorm.length < 2) {
+    return [];
+  }
+
+  let lx0 = 1;
+  let ly0 = 1;
+  let lx1 = 0;
+  let ly1 = 0;
+  for (const pt of polygonNorm) {
+    const x = clamp01(pt[0]);
+    const y = clamp01(pt[1]);
+    if (x < lx0) lx0 = x;
+    if (y < ly0) ly0 = y;
+    if (x > lx1) lx1 = x;
+    if (y > ly1) ly1 = y;
+  }
+
+  // Require meaningful drag span so accidental tiny taps deselect cleanly.
+  if (lx1 - lx0 < 0.008 && ly1 - ly0 < 0.008) {
+    return [];
+  }
+
+  const usePolygon = polygonNorm.length >= 3;
+  const selected: InkStrokeItem[] = [];
+
+  for (const stroke of strokes) {
+    const [bx0, by0, bx1, by1] = stroke.bbox;
+    const pad = Math.max(0.002, stroke.width * 0.5);
+    if (bx1 + pad < lx0 || bx0 - pad > lx1 || by1 + pad < ly0 || by0 - pad > ly1) {
+      continue;
+    }
+
+    if (!usePolygon) {
+      selected.push(stroke);
+      continue;
+    }
+
+    const pts = stroke.points;
+    let matched = false;
+    for (let i = 0; i < pts.length; i += 1) {
+      const pt = pts[i];
+      if (!pt) continue;
+      if (isPointInPolygon(pt[0], pt[1], polygonNorm)) {
+        matched = true;
+        break;
+      }
+      if (i > 0) {
+        const prev = pts[i - 1];
+        if (!prev) continue;
+        const midX = (prev[0] + pt[0]) * 0.5;
+        const midY = (prev[1] + pt[1]) * 0.5;
+        if (isPointInPolygon(midX, midY, polygonNorm)) {
+          matched = true;
+          break;
+        }
+        // Catch long straight strokes (e.g. fraction bars) crossing through the lasso loop.
+        for (let e = 0; e < polygonNorm.length; e += 1) {
+          const ea = polygonNorm[e];
+          const eb = polygonNorm[(e + 1) % polygonNorm.length];
+          if (!ea || !eb) continue;
+          if (segmentsIntersect(prev[0], prev[1], pt[0], pt[1], ea[0], ea[1], eb[0], eb[1])) {
+            matched = true;
+            break;
+          }
+        }
+        if (matched) break;
+      }
+    }
+
+    if (matched) {
+      selected.push(stroke);
+    }
+  }
+
+  return selected;
+}
+
+/**
+ * Clamp a group translation delta (dx, dy) so every stroke stays within [0, 1]
+ * while preserving exact relative spacing between all strokes in the group.
+ */
+export function clampGroupTranslation(
+  strokes: readonly InkStrokeItem[],
+  dx: number,
+  dy: number,
+): [number, number] {
+  if (strokes.length === 0) {
+    return [0, 0];
+  }
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  let hasPoint = false;
+
+  for (const stroke of strokes) {
+    for (const pt of stroke.points) {
+      hasPoint = true;
+      if (pt[0] < minX) minX = pt[0];
+      if (pt[1] < minY) minY = pt[1];
+      if (pt[0] > maxX) maxX = pt[0];
+      if (pt[1] > maxY) maxY = pt[1];
+    }
+  }
+  if (!hasPoint) {
+    return [0, 0];
+  }
+
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const clampedDx = Math.max(-minX, Math.min(1 - maxX, safeDx));
+  const clampedDy = Math.max(-minY, Math.min(1 - maxY, safeDy));
+  return [clampedDx, clampedDy];
+}
+
+/**
+ * Translate a group of strokes together, clamping the group delta rigidly within [0, 1]
+ * and recomputing 4-decimal rounded points and bbox for backend upsert.
+ */
+export function translateStrokesGroup(
+  strokes: readonly InkStrokeItem[],
+  dx: number,
+  dy: number,
+): InkStrokeItem[] {
+  if (strokes.length === 0) {
+    return [];
+  }
+  const [clampedDx, clampedDy] = clampGroupTranslation(strokes, dx, dy);
+  return strokes.map((stroke) => {
+    const nextPoints: InkPoint[] = stroke.points.map((pt) => [
+      roundCoord(pt[0] + clampedDx),
+      roundCoord(pt[1] + clampedDy),
+      roundCoord(pt[2]),
+    ]);
+    return {
+      ...stroke,
+      points: nextPoints,
+      bbox: computeStrokeBbox(nextPoints),
+    };
+  });
 }
 
 /**

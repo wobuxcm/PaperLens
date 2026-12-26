@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BookmarkPlus, MessageCircleQuestion, ScanLine, X } from 'lucide-react';
+import { BookmarkPlus, MessageCircleQuestion, ScanLine, StickyNote, X } from 'lucide-react';
 import type {
   Box,
   InkLayer,
@@ -27,7 +27,7 @@ import {
 
 export type InkActiveTool = 'off' | 'pen' | 'highlighter' | 'eraser' | 'lasso';
 export type InkInputMode = 'pen_only' | 'all_pointers';
-export type InkLassoActionType = 'ask' | 'recognition' | 'note';
+export type InkLassoActionType = 'ask' | 'quicknote' | 'recognition' | 'note';
 
 export interface InkLassoActionPayload {
   pageNum: number;
@@ -101,7 +101,7 @@ interface LassoPopoverPosition {
   top: number;
 }
 
-const LASSO_POPOVER_EST_WIDTH = 360;
+const LASSO_POPOVER_EST_WIDTH = 430;
 const LASSO_POPOVER_EST_HEIGHT = 48;
 const VIEWPORT_MARGIN = 12;
 
@@ -907,6 +907,14 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
             >
               <MessageCircleQuestion size={14} />
               <span>问 AI（含手写图）</span>
+            </button>
+            <button
+              type="button"
+              className="pl-ink-lasso-btn"
+              onClick={() => handleLassoAction('quicknote')}
+            >
+              <StickyNote size={14} />
+              <span>速记</span>
             </button>
             <button
               type="button"

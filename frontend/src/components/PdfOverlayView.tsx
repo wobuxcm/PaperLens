@@ -148,6 +148,8 @@ interface PdfOverlayViewProps {
   onSetScratchpadOpen?: (open: boolean) => void;
   onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
   onDeleteInkStroke?: (strokeId: string) => void;
+  onUpdateInkStrokes?: (nextStrokes: InkStrokeItem[], prevStrokes: InkStrokeItem[]) => void;
+  onDeleteInkStrokes?: (strokeIds: string[]) => void;
   onClearInkPage?: (pageNum: number, layer: InkLayer) => void;
   onUndoInk?: () => void;
   onRedoInk?: () => void;
@@ -155,6 +157,11 @@ interface PdfOverlayViewProps {
     action: InkLassoActionType,
     payload: InkLassoActionPayload,
     extractedText?: string,
+    extractedMeta?: {
+      translatedText?: string;
+      blockId?: string | null;
+      seqId?: string;
+    },
   ) => void;
   onAskScratchpad?: (pageNum: number, dataUrl: string) => void;
   onSaveScratchpadToNote?: (pageNum: number, dataUrl: string) => void;
@@ -1373,6 +1380,8 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   onSetScratchpadOpen,
   onCommitInkStroke,
   onDeleteInkStroke,
+  onUpdateInkStrokes,
+  onDeleteInkStrokes,
   onClearInkPage,
   onUndoInk,
   onRedoInk,
@@ -2950,8 +2959,21 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
       if (!onLassoAction) {
         return;
       }
-      const { quoteText } = extractHighlightQuoteAndBlock(payload.pageNum, payload.bbox);
-      onLassoAction(action, payload, quoteText);
+      const { quoteText, blockId } = extractHighlightQuoteAndBlock(payload.pageNum, payload.bbox);
+      const matchedBlock = blockId ? overlayBlockMapRef.current.get(blockId) ?? null : null;
+      const translatedText = matchedBlock
+        ? matchedBlock.sentences
+            .map((s) => (s.translated_text ?? '').trim())
+            .filter((t) => t.length > 0)
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
+      onLassoAction(action, payload, quoteText, {
+        translatedText: translatedText || undefined,
+        blockId,
+        seqId: matchedBlock?.sentences[0]?.seq_id,
+      });
     },
     [extractHighlightQuoteAndBlock, onLassoAction],
   );
@@ -4059,6 +4081,8 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           canRedo={canRedoInk}
           onCommitStroke={onCommitInkStroke}
           onDeleteStroke={onDeleteInkStroke}
+          onUpdateStrokes={onUpdateInkStrokes}
+          onDeleteStrokes={onDeleteInkStrokes}
           onClearPage={(p) => onClearInkPage?.(p, 'scratchpad')}
           onUndo={onUndoInk}
           onRedo={onRedoInk}

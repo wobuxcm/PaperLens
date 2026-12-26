@@ -154,9 +154,21 @@ type NotesPanelTab = 'digest' | 'cards' | 'highlights' | 'edit' | 'preview';
 
 type InkHistoryEntry =
   | { kind: 'add'; strokes: InkStrokeItem[] }
-  | { kind: 'remove'; strokes: InkStrokeItem[] };
+  | { kind: 'remove'; strokes: InkStrokeItem[] }
+  | { kind: 'update'; before: InkStrokeItem[]; after: InkStrokeItem[] };
 
 const MAX_INK_HISTORY = 60;
+
+function replaceInkStrokesById(
+  existing: InkStrokeItem[],
+  replacements: InkStrokeItem[],
+): InkStrokeItem[] {
+  if (replacements.length === 0) {
+    return existing;
+  }
+  const byId = new Map(replacements.map((s) => [s.id, s]));
+  return existing.map((s) => byId.get(s.id) ?? s);
+}
 
 function toInkCreateInput(stroke: InkStrokeItem): InkStrokeCreateInput {
   return {
@@ -3005,6 +3017,55 @@ export const App: React.FC = () => {
     [handleBulkDeleteInkStrokes],
   );
 
+  const handleUpdateInkStrokes = useCallback(
+    (nextStrokes: InkStrokeItem[], prevStrokes: InkStrokeItem[]): void => {
+      const paperId = activePaper?.id;
+      if (!paperId || nextStrokes.length === 0) {
+        return;
+      }
+      const historyEntry: InkHistoryEntry = {
+        kind: 'update',
+        before: prevStrokes,
+        after: nextStrokes,
+      };
+
+      setInkStrokes((prev) => replaceInkStrokesById(prev, nextStrokes));
+      setInkUndoStack((prev) => [...prev.slice(-(MAX_INK_HISTORY - 1)), historyEntry]);
+      setInkRedoStack([]);
+
+      void enqueueInkWrite(paperId, () =>
+        persistCreateInkStrokesChunked(paperId, nextStrokes.map(toInkCreateInput)),
+      )
+        .then((saved) => {
+          if (saved.length === 0 || activeNoteId.current !== paperId) {
+            return;
+          }
+          setInkStrokes((prev) => replaceInkStrokesById(prev, saved));
+        })
+        .catch((err: unknown) => {
+          if (activeNoteId.current === paperId) {
+            setInkStrokes((prev) => replaceInkStrokesById(prev, prevStrokes));
+            setInkUndoStack((prev) =>
+              prev[prev.length - 1] === historyEntry ? prev.slice(0, -1) : prev,
+            );
+          }
+          const msg = err instanceof Error ? err.message : '移动手写笔迹失败';
+          notify('error', '移动手写笔迹失败', msg);
+        });
+    },
+    [activePaper?.id, enqueueInkWrite, notify],
+  );
+
+  const handleDeleteInkStrokes = useCallback(
+    (strokeIds: string[]): void => {
+      if (strokeIds.length === 0) {
+        return;
+      }
+      handleBulkDeleteInkStrokes({ stroke_ids: strokeIds });
+    },
+    [handleBulkDeleteInkStrokes],
+  );
+
   const handleUndoInk = useCallback((): void => {
     const paperId = activePaper?.id;
     const stack = inkUndoStackRef.current;
@@ -3033,6 +3094,22 @@ export const App: React.FC = () => {
           notify('error', '撤销手写失败', msg);
         },
       );
+      return;
+    }
+
+    if (entry.kind === 'update') {
+      setInkStrokes((prev) => replaceInkStrokesById(prev, entry.before));
+      void enqueueInkWrite(paperId, () =>
+        persistCreateInkStrokesChunked(paperId, entry.before.map(toInkCreateInput)),
+      ).catch((err: unknown) => {
+        if (activeNoteId.current === paperId) {
+          setInkStrokes((prev) => replaceInkStrokesById(prev, entry.after));
+          setInkRedoStack((prev) => (prev[prev.length - 1] === entry ? prev.slice(0, -1) : prev));
+          setInkUndoStack((prev) => [...prev, entry]);
+        }
+        const msg = err instanceof Error ? err.message : '撤销移动笔迹失败';
+        notify('error', '撤销移动笔迹失败', msg);
+      });
       return;
     }
 
@@ -3077,6 +3154,22 @@ export const App: React.FC = () => {
         }
         const msg = err instanceof Error ? err.message : '重做手写失败';
         notify('error', '重做手写失败', msg);
+      });
+      return;
+    }
+
+    if (entry.kind === 'update') {
+      setInkStrokes((prev) => replaceInkStrokesById(prev, entry.after));
+      void enqueueInkWrite(paperId, () =>
+        persistCreateInkStrokesChunked(paperId, entry.after.map(toInkCreateInput)),
+      ).catch((err: unknown) => {
+        if (activeNoteId.current === paperId) {
+          setInkStrokes((prev) => replaceInkStrokesById(prev, entry.before));
+          setInkUndoStack((prev) => (prev[prev.length - 1] === entry ? prev.slice(0, -1) : prev));
+          setInkRedoStack((prev) => [...prev, entry]);
+        }
+        const msg = err instanceof Error ? err.message : '重做移动笔迹失败';
+        notify('error', '重做移动笔迹失败', msg);
       });
       return;
     }
@@ -3184,13 +3277,18 @@ export const App: React.FC = () => {
     openTool({ panel: 'ask', draft });
   };
 
-  const extractFallbackTextForBox = (
+  const extractFallbackExcerptForBox = (
     pageNum: number,
     bbox: [number, number, number, number],
-  ): string => {
+  ): {
+    sourceText: string;
+    translatedText: string;
+    blockId: string | null;
+    seqId: string | undefined;
+  } => {
     const size = pageSizes[String(pageNum)];
     if (!size || size.width <= 0 || size.height <= 0) {
-      return '';
+      return { sourceText: '', translatedText: '', blockId: null, seqId: undefined };
     }
     const [x0, y0, x1, y1] = bbox;
     const matched = blocks
@@ -3203,25 +3301,67 @@ export const App: React.FC = () => {
         return Math.min(x1, bx1) > Math.max(x0, bx0) && Math.min(y1, by1) > Math.max(y0, by0);
       })
       .sort((a, b) => a.block_index - b.block_index);
-    const text = matched
-      .map((b) => b.source_text.trim())
+    const matchedBlockIds = new Set(matched.map((b) => b.id));
+    const matchedSentences = sentences.filter((s) => matchedBlockIds.has(s.block_id));
+    const rawSource =
+      matchedSentences
+        .map((s) => s.source_text.trim())
+        .filter((t) => t.length > 0)
+        .join(' ') ||
+      matched
+        .map((b) => b.source_text.trim())
+        .filter((t) => t.length > 0)
+        .join(' ');
+    const cleanSource = rawSource.replace(/\s+/g, ' ').trim();
+    const cleanTranslated = matchedSentences
+      .map((s) => (s.translated_text ?? '').trim())
       .filter((t) => t.length > 0)
       .join(' ')
       .replace(/\s+/g, ' ')
       .trim();
-    return text.length > 800 ? `${text.slice(0, 799).trimEnd()}…` : text;
+    return {
+      sourceText: cleanSource.length > 800 ? `${cleanSource.slice(0, 799).trimEnd()}…` : cleanSource,
+      translatedText:
+        cleanTranslated.length > 800
+          ? `${cleanTranslated.slice(0, 799).trimEnd()}…`
+          : cleanTranslated,
+      blockId: matched[0]?.id ?? null,
+      seqId: matchedSentences[0]?.seq_id,
+    };
   };
 
   const handleLassoAction = (
     action: InkLassoActionType,
     payload: InkLassoActionPayload,
     extractedText?: string,
+    extractedMeta?: {
+      translatedText?: string;
+      blockId?: string | null;
+      seqId?: string;
+    },
   ): void => {
     if (!activePaper) {
       return;
     }
-    const resolvedText =
-      (extractedText ?? '').trim() || extractFallbackTextForBox(payload.pageNum, payload.bbox);
+    const fallback = extractFallbackExcerptForBox(payload.pageNum, payload.bbox);
+    const resolvedText = (extractedText ?? '').trim() || fallback.sourceText;
+    const resolvedTranslated = (extractedMeta?.translatedText ?? '').trim() || fallback.translatedText;
+    const resolvedBlockId = extractedMeta?.blockId ?? fallback.blockId;
+    const resolvedSeqId = extractedMeta?.seqId ?? fallback.seqId;
+
+    if (action === 'quicknote') {
+      setActiveRefHover(null);
+      setQuickNoteDraft({
+        x: Math.round((typeof window !== 'undefined' ? window.innerWidth : 1024) * 0.44),
+        y: Math.round((typeof window !== 'undefined' ? window.innerHeight : 768) * 0.24),
+        pageNum: payload.pageNum,
+        blockId: resolvedBlockId ?? undefined,
+        seqId: resolvedSeqId,
+        sourceText: resolvedText,
+        translatedText: resolvedTranslated || undefined,
+      });
+      return;
+    }
 
     if (action === 'ask') {
       openTool({
@@ -3561,6 +3701,8 @@ export const App: React.FC = () => {
                 onSetScratchpadOpen={setScratchpadOpen}
                 onCommitInkStroke={handleCreateInkStroke}
                 onDeleteInkStroke={handleDeleteInkStroke}
+                onUpdateInkStrokes={handleUpdateInkStrokes}
+                onDeleteInkStrokes={handleDeleteInkStrokes}
                 onClearInkPage={handleClearInkPage}
                 onUndoInk={handleUndoInk}
                 onRedoInk={handleRedoInk}
@@ -3641,6 +3783,8 @@ export const App: React.FC = () => {
                 onSetScratchpadOpen={setScratchpadOpen}
                 onCommitInkStroke={handleCreateInkStroke}
                 onDeleteInkStroke={handleDeleteInkStroke}
+                onUpdateInkStrokes={handleUpdateInkStrokes}
+                onDeleteInkStrokes={handleDeleteInkStrokes}
                 onClearInkPage={handleClearInkPage}
                 onUndoInk={handleUndoInk}
                 onRedoInk={handleRedoInk}
