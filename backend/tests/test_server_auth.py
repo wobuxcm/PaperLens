@@ -1,0 +1,120 @@
+"""Tests for optional server-mode password authentication gate."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.config import build_settings
+from app.main import create_app
+
+
+def _make_server_app(
+    tmp_path: Path,
+    password: str,
+    monkeypatch,
+    *,
+    base_url: str = "https://testserver",
+    client_host: str = "127.0.0.1",
+) -> TestClient:
+    monkeypatch.setenv("PAPERLENS_SERVER_PASSWORD", password)
+    settings = build_settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        exchange_dir=tmp_path / "exchange",
+        frontend_dist_dir=tmp_path / "frontend_dist",
+        env_file=tmp_path / ".env",
+        host="127.0.0.1",
+        port=8765,
+    )
+    (tmp_path / "frontend_dist").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "frontend_dist" / "index.html").write_text("<html><body>AppLoaded</body></html>", encoding="utf-8")
+    (tmp_path / "frontend_dist" / "assets").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "frontend_dist" / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    app = create_app(settings=settings, enable_watcher=False)
+    return TestClient(app, base_url=base_url, client=(client_host, 50000))
+
+
+def test_server_auth_blocks_unauthenticated_and_allows_login(tmp_path: Path, monkeypatch) -> None:
+    client = _make_server_app(tmp_path, "Sup3r-S3cret-Pass!", monkeypatch)
+
+    # Unauthenticated root shows neutral sign-in page without leaking app name
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "Sign In" in root_resp.text
+    assert "PaperLens" not in root_resp.text
+    assert "AppLoaded" not in root_resp.text
+    assert root_resp.headers.get("x-robots-tag") == "noindex, nofollow"
+
+    # API, docs, and static assets are all locked behind 401
+    assert client.get("/api/health").status_code == 401
+    assert client.get("/api/papers").status_code == 401
+    assert client.get("/docs").status_code == 401
+    assert client.get("/openapi.json").status_code == 401
+    assert client.get("/assets/app.js").status_code == 401
+
+    # Wrong password rejected
+    bad = client.post(
+        "/_auth/login",
+        data={"password": "wrong-password"},
+        follow_redirects=False,
+    )
+    assert bad.status_code == 401
+
+    # Correct password sets HttpOnly cookie and redirects to app
+    good = client.post(
+        "/_auth/login",
+        data={"password": "Sup3r-S3cret-Pass!"},
+        headers={"X-Forwarded-Proto": "https"},
+        follow_redirects=False,
+    )
+    assert good.status_code == 303
+    assert good.headers.get("location") == "/"
+    set_cookie = good.headers.get("set-cookie", "")
+    assert "pl_server_auth=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "Secure" in set_cookie
+
+    # Authenticated access succeeds for SPA, assets, and API
+    assert "AppLoaded" in client.get("/").text
+    assert client.get("/assets/app.js").status_code == 200
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    # Server-local filesystem routes remain blocked even after login
+    assert client.get("/api/zotero/status").status_code == 403
+    assert client.post("/api/papers/open-local-path", json={"path": "/etc/passwd"}).status_code == 403
+
+    # Cross-origin mutating request is rejected; same-origin HTTPS passes
+    bad_origin = client.post(
+        "/api/papers/sample",
+        headers={"Origin": "https://evil.example", "X-Forwarded-Proto": "https"},
+    )
+    assert bad_origin.status_code == 403
+
+    # Logout clears cookie
+    out = client.post("/_auth/logout", follow_redirects=False)
+    assert out.status_code == 303
+    assert client.get("/api/health").status_code == 401
+
+
+def test_server_auth_rate_limits_bruteforce(tmp_path: Path, monkeypatch) -> None:
+    client = _make_server_app(tmp_path, "CorrectPass123", monkeypatch)
+    headers = {"X-Real-IP": "203.0.113.42", "Accept": "application/json"}
+
+    for _ in range(8):
+        resp = client.post("/_auth/login", json={"password": "bad"}, headers=headers)
+        assert resp.status_code == 401
+
+    locked = client.post("/_auth/login", json={"password": "CorrectPass123"}, headers=headers)
+    assert locked.status_code == 429
+
+    # Different client IP can still authenticate
+    other = client.post(
+        "/_auth/login",
+        json={"password": "CorrectPass123"},
+        headers={"X-Real-IP": "203.0.113.99", "Accept": "application/json"},
+    )
+    assert other.status_code == 200

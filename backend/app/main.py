@@ -17,12 +17,12 @@ from fastapi.staticfiles import StaticFiles
 from app import __version__
 from app.api.routes import router as api_router
 from app.api.research import router as research_router
-from app.config import Settings, build_settings
+from app.config import Settings, build_settings, load_server_auth_password
 from app.services.ingest import backfill_all_page_sizes
 from app.storage.db import Database
 from app.translator.watcher import TranslationExchangeWatcher
 from app.zotero.importer import FileHashCache
-from app.utils.lan_access import configure_lan
+from app.utils.lan_access import configure_lan, configure_server_auth
 
 
 def create_app(
@@ -78,7 +78,10 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    if resolved_settings.lan_mode:
+    server_password = load_server_auth_password(resolved_settings.env_file)
+    if server_password:
+        configure_server_auth(application, server_password)
+    elif resolved_settings.lan_mode:
         configure_lan(application)
 
     application.include_router(api_router)

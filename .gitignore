@@ -19,6 +19,7 @@ frontend/public/pdfjs/
 
 # Runtime user data & translation relay exchange
 data/
+backups/
 workspace_exchange/
 .runtime/
 .work/

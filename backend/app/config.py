@@ -210,6 +210,17 @@ def load_server_llm_config(env_file: Path | None = None) -> ServerLlmConfig:
     )
 
 
+def load_server_auth_password(env_file: Path | None = None) -> str | None:
+    """Resolve optional server-mode login password from env or backend/.env."""
+    direct = os.getenv("PAPERLENS_SERVER_PASSWORD", "").strip()
+    if direct:
+        return direct
+    resolved_env = (env_file or DEFAULT_ENV_FILE).resolve()
+    file_vars = _parse_dotenv_file(resolved_env)
+    from_file = file_vars.get("PAPERLENS_SERVER_PASSWORD", "").strip()
+    return from_file or None
+
+
 def build_settings(
     *,
     project_root: Path | None = None,
