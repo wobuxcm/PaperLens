@@ -4868,6 +4868,42 @@ button.pdf-word-status-chip.is-error:hover {
   color: var(--teal-primary);
 }
 
+.quick-note-crop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: #faf9f5;
+  border: 1px solid var(--border-subtle);
+}
+
+.quick-note-crop-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.quick-note-crop-toggle input[type='checkbox'] {
+  accent-color: var(--teal-primary);
+  margin: 0;
+}
+
+.quick-note-crop-thumb {
+  display: block;
+  width: 100%;
+  max-height: 92px;
+  object-fit: contain;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+}
+
 .quick-note-preview {
   padding: 7px 9px;
   border-radius: 8px;

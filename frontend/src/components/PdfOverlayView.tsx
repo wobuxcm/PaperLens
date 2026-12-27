@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
+  AskHistoryItem,
   Box,
   HighlightColor,
   HighlightCreateInput,
@@ -11,6 +12,7 @@ import type {
   InkStrokeCreateInput,
   InkStrokeItem,
 } from '../research/api';
+import { AskAnchorsLayer } from '../research/AskAnchors';
 import {
   HIGHLIGHT_COLORS,
   HIGHLIGHT_COLOR_ORDER,
@@ -115,6 +117,9 @@ interface PdfOverlayViewProps {
   onAddToNotes: (sentence: SentenceItem, includeGloss: boolean) => void;
   onOpenQuickNote: (draft: QuickNoteDraft) => void;
   onAskEquation: (item: EquationRefItem) => void;
+  askHistory?: AskHistoryItem[];
+  onOpenAskHistoryItem?: (item: AskHistoryItem) => void;
+  onDeleteAskHistoryItem?: (item: AskHistoryItem) => void;
   highlights?: HighlightItem[];
   focusedHighlight?: { id: string; pageNum: number; nonce: number } | null;
   onCreateHighlight?: (input: HighlightCreateInput) => Promise<HighlightItem | null>;
@@ -217,6 +222,10 @@ interface PdfPageLayerProps {
   highlightPreviewColor: HighlightColor;
   highlightInteractive: boolean;
   onSelectHighlight: (highlight: HighlightItem, anchorRect: DOMRect) => void;
+  pageAskHistory: AskHistoryItem[];
+  askInkActive: boolean;
+  onOpenAskHistoryItem?: (item: AskHistoryItem) => void;
+  onDeleteAskHistoryItem?: (item: AskHistoryItem) => void;
   pageInkStrokes: InkStrokeItem[];
   inkTool: InkActiveTool;
   inkColor: string;
@@ -924,6 +933,10 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
   highlightPreviewColor,
   highlightInteractive,
   onSelectHighlight,
+  pageAskHistory,
+  askInkActive,
+  onOpenAskHistoryItem,
+  onDeleteAskHistoryItem,
   pageInkStrokes,
   inkTool,
   inkColor,
@@ -1243,6 +1256,19 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
           </div>
         </div>
 
+        {/* Page-Edge Q&A Anchors (sibling of overflow-hidden crop wrapper so bubbles never clip) */}
+        {onOpenAskHistoryItem && pageAskHistory.length > 0 && (
+          <AskAnchorsLayer
+            items={pageAskHistory}
+            paperId={paperId}
+            pageNum={pageNum}
+            inkActive={askInkActive}
+            cropBox={cropBox}
+            onOpenItem={onOpenAskHistoryItem}
+            onDeleteItem={onDeleteAskHistoryItem}
+          />
+        )}
+
         {/* Anchored Floating Mode 3 Interlinear Word Gloss Card */}
         {activeGlossBlock && activeGlossSentence && (
           <div
@@ -1347,6 +1373,9 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   onAddToNotes,
   onOpenQuickNote,
   onAskEquation,
+  askHistory,
+  onOpenAskHistoryItem,
+  onDeleteAskHistoryItem,
   highlights,
   focusedHighlight,
   onCreateHighlight,
@@ -2833,6 +2862,23 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     return map;
   }, [safeHighlights]);
 
+  // Group Q&A history items by page for O(1) lookup per page layer
+  const askHistoryByPage = useMemo(() => {
+    const map = new Map<number, AskHistoryItem[]>();
+    if (!askHistory || askHistory.length === 0) {
+      return map;
+    }
+    for (const item of askHistory) {
+      const list = map.get(item.page_num);
+      if (list) {
+        list.push(item);
+      } else {
+        map.set(item.page_num, [item]);
+      }
+    }
+    return map;
+  }, [askHistory]);
+
   const activeHighlight = useMemo(() => {
     if (!activeHighlightId) {
       return null;
@@ -4032,6 +4078,10 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
                   highlightPreviewColor={highlightColor}
                   highlightInteractive={!highlightBrushActive && mode === 'browse' && !isInkActive}
                   onSelectHighlight={handleSelectHighlight}
+                  pageAskHistory={askHistoryByPage.get(pageNum) ?? []}
+                  askInkActive={isInkActive && inkVisible}
+                  onOpenAskHistoryItem={onOpenAskHistoryItem}
+                  onDeleteAskHistoryItem={onDeleteAskHistoryItem}
                   pageInkStrokes={pdfInkByPage.get(pageNum) ?? []}
                   inkTool={inkTool}
                   inkColor={activeInkStyle.color}

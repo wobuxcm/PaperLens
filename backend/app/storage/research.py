@@ -1,23 +1,33 @@
 """PaperLens-only reading metadata, vocabulary events and opt-in page supplements."""
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import logging
 import re
 import unicodedata
 import uuid
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+import pymupdf
 from pydantic import ValidationError
 
 from app.parser.pdf_parser import split_sentences
 from app.research_models import (
+    Area, AskHistoryItem, Evidence,
     GlobalSearchHit, GlobalSearchResponse, GlobalSearchScope,
     HighlightCreate, HighlightItem, HighlightPatch,
     InkLayer, InkStrokeBulkDelete, InkStrokeCreate, InkStrokeItem,
     LibraryFields, PaperDigestResponse, SaveSupplement, Supplement, VocabularyEdit,
     VocabularyItem, WordHit, WordSource,
 )
+
+_logger = logging.getLogger(__name__)
+_ASK_THUMB_MAX_BYTES = 220 * 1024
+_ASK_THUMB_MAX_EDGE = 640
+_ASK_THUMB_QUALITY = 75
 
 
 class InkStrokeConflict(Exception):
@@ -89,6 +99,23 @@ CREATE TABLE IF NOT EXISTS paper_ink_strokes (
 );
 CREATE INDEX IF NOT EXISTS idx_paper_ink_strokes_paper_page
     ON paper_ink_strokes(paper_id, layer, page_num, created_at);
+CREATE TABLE IF NOT EXISTS paper_ask_history (
+    id TEXT PRIMARY KEY,
+    paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+    page_num INTEGER NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'ask',
+    question TEXT NOT NULL,
+    excerpt TEXT NOT NULL DEFAULT '',
+    seq_id TEXT,
+    bbox_json TEXT,
+    image_thumb_data_url TEXT,
+    answer TEXT NOT NULL,
+    sources_json TEXT NOT NULL DEFAULT '[]',
+    model TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_paper_ask_history_paper
+    ON paper_ask_history(paper_id, created_at DESC);
 """
 
 
@@ -557,6 +584,189 @@ def bulk_delete_ink_strokes(
         return int(
             conn.execute(
                 f"DELETE FROM paper_ink_strokes WHERE {where_sql}", params
+            ).rowcount
+        )
+
+
+def compress_ask_thumbnail(image_data_url: str | None) -> str | None:
+    """Compress a sketch/annotation data URL into a compact JPEG thumbnail (<= 640px, <= ~220KB).
+
+    Returns None on empty input or when an uncompressible image exceeds the size budget,
+    so oversized blobs cannot bloat SQLite and errors never block Q&A.
+    """
+    if not image_data_url:
+        return None
+
+    def _fallback() -> str | None:
+        return image_data_url if len(image_data_url.encode("utf-8")) <= _ASK_THUMB_MAX_BYTES else None
+
+    header, sep, b64_payload = image_data_url.partition(",")
+    if not sep or not header.startswith("data:image/"):
+        return None
+    try:
+        raw_bytes = base64.b64decode(b64_payload, validate=True)
+    except (binascii.Error, ValueError):
+        return _fallback()
+    if not raw_bytes:
+        return None
+
+    try:
+        src = pymupdf.Pixmap(raw_bytes)
+        src_w, src_h = src.width, src.height
+        if src_w <= 0 or src_h <= 0:
+            return _fallback()
+        for max_edge, quality in (
+            (_ASK_THUMB_MAX_EDGE, _ASK_THUMB_QUALITY),
+            (_ASK_THUMB_MAX_EDGE, 60),
+            (480, 55),
+            (360, 45),
+        ):
+            scale = min(1.0, max_edge / max(src_w, src_h))
+            target_w = max(1, round(src_w * scale))
+            target_h = max(1, round(src_h * scale))
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=target_w, height=target_h)
+                page.draw_rect(page.rect, color=None, fill=(1, 1, 1))
+                page.insert_image(page.rect, stream=raw_bytes)
+                rendered = page.get_pixmap(
+                    matrix=pymupdf.Matrix(1, 1),
+                    colorspace=pymupdf.csRGB,
+                    alpha=False,
+                )
+            jpeg_bytes = rendered.tobytes("jpeg", jpg_quality=quality)
+            encoded = base64.b64encode(jpeg_bytes).decode("ascii")
+            data_url = f"data:image/jpeg;base64,{encoded}"
+            if len(data_url) <= _ASK_THUMB_MAX_BYTES:
+                return data_url
+        return None
+    except Exception as exc:
+        _logger.warning("Ask thumbnail compression failed (%s); using safe fallback.", exc)
+        return _fallback()
+
+
+def _ask_history_from_row(row) -> AskHistoryItem:
+    raw_bbox = json.loads(row["bbox_json"]) if row["bbox_json"] else None
+    bbox: Area | None = (
+        (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
+        if isinstance(raw_bbox, list) and len(raw_bbox) == 4
+        else None
+    )
+    raw_sources = json.loads(row["sources_json"] or "[]")
+    sources = [Evidence.model_validate(item) for item in raw_sources] if isinstance(raw_sources, list) else []
+    mode: Literal["ask", "definition"] = "definition" if row["mode"] == "definition" else "ask"
+    return AskHistoryItem(
+        id=row["id"],
+        paper_id=row["paper_id"],
+        page_num=int(row["page_num"]),
+        mode=mode,
+        question=row["question"],
+        excerpt=row["excerpt"] or "",
+        seq_id=row["seq_id"],
+        bbox=bbox,
+        image_thumb_data_url=row["image_thumb_data_url"],
+        answer=row["answer"],
+        sources=sources,
+        model=row["model"],
+        created_at=row["created_at"],
+    )
+
+
+def save_ask_history(
+    db: Database,
+    *,
+    paper_id: str,
+    page_num: int,
+    mode: Literal["ask", "definition"],
+    question: str,
+    excerpt: str,
+    seq_id: str | None,
+    bbox: Area | None,
+    image_data_url: str | None,
+    answer: str,
+    sources: list[Evidence],
+    model: str | None,
+) -> AskHistoryItem:
+    entry_id = f"ask_{uuid.uuid4().hex[:12]}"
+    created_at = _now()
+    rounded_bbox: Area | None = (
+        (round(float(bbox[0]), 5), round(float(bbox[1]), 5), round(float(bbox[2]), 5), round(float(bbox[3]), 5))
+        if bbox is not None
+        else None
+    )
+    bbox_json = json.dumps(list(rounded_bbox)) if rounded_bbox is not None else None
+    thumb_data_url = compress_ask_thumbnail(image_data_url) if image_data_url else None
+    sources_json = json.dumps([s.model_dump() for s in sources], ensure_ascii=False)
+    with db.connect() as conn:
+        ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT page_count FROM papers WHERE id = ?", (paper_id,)).fetchone()
+        if row is None:
+            raise LookupError("论文不存在。")
+        if page_num > int(row["page_count"]):
+            raise ValueError("页码超出论文范围。")
+        conn.execute(
+            """
+            INSERT INTO paper_ask_history (
+                id, paper_id, page_num, mode, question, excerpt, seq_id,
+                bbox_json, image_thumb_data_url, answer, sources_json, model, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry_id, paper_id, page_num, mode, question, excerpt, seq_id,
+                bbox_json, thumb_data_url, answer, sources_json, model, created_at,
+            ),
+        )
+    return AskHistoryItem(
+        id=entry_id,
+        paper_id=paper_id,
+        page_num=page_num,
+        mode=mode,
+        question=question,
+        excerpt=excerpt,
+        seq_id=seq_id,
+        bbox=rounded_bbox,
+        image_thumb_data_url=thumb_data_url,
+        answer=answer,
+        sources=list(sources),
+        model=model,
+        created_at=created_at,
+    )
+
+
+def list_ask_history(db: Database, paper_id: str) -> list[AskHistoryItem]:
+    with db.connect() as conn:
+        ensure_tables(conn)
+        rows = conn.execute(
+            """
+            SELECT id, paper_id, page_num, mode, question, excerpt, seq_id,
+                   bbox_json, image_thumb_data_url, answer, sources_json, model, created_at
+            FROM paper_ask_history
+            WHERE paper_id = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (paper_id,),
+        ).fetchall()
+    return [_ask_history_from_row(r) for r in rows]
+
+
+def delete_ask_history_item(db: Database, paper_id: str, entry_id: str) -> bool:
+    with db.connect() as conn:
+        ensure_tables(conn)
+        return bool(
+            conn.execute(
+                "DELETE FROM paper_ask_history WHERE id = ? AND paper_id = ?",
+                (entry_id, paper_id),
+            ).rowcount
+        )
+
+
+def clear_ask_history(db: Database, paper_id: str) -> int:
+    with db.connect() as conn:
+        ensure_tables(conn)
+        return int(
+            conn.execute(
+                "DELETE FROM paper_ask_history WHERE paper_id = ?",
+                (paper_id,),
             ).rowcount
         )
 

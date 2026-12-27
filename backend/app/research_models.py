@@ -79,6 +79,11 @@ class ModelOptions(StrictRequest):
     model: str | None = Field(default=None, max_length=200)
 
 
+class AskFollowUpTurn(StrictRequest):
+    question: str = Field(min_length=1, max_length=1000)
+    answer: str = Field(min_length=1, max_length=4000)
+
+
 class AskRequest(ModelOptions):
     mode: Literal["ask", "definition"] = "ask"
     question: str = Field(min_length=1, max_length=1000)
@@ -88,6 +93,9 @@ class AskRequest(ModelOptions):
     use_ai: bool = False
     image_bbox: Area | None = None
     image_data_url: str | None = Field(default=None, max_length=3_000_000)
+    anchor_bbox: Area | None = None
+    save_history: bool = True
+    follow_up_context: list[AskFollowUpTurn] = Field(default_factory=list, max_length=6)
 
     @field_validator("image_data_url")
     @classmethod
@@ -108,10 +116,27 @@ class Evidence(BaseModel):
     match: Literal["definition", "mention", "context"] = "context"
 
 
+class AskHistoryItem(BaseModel):
+    id: str
+    paper_id: str
+    page_num: int
+    mode: Literal["ask", "definition"] = "ask"
+    question: str
+    excerpt: str = ""
+    seq_id: str | None = None
+    bbox: Area | None = None
+    image_thumb_data_url: str | None = None
+    answer: str
+    sources: list[Evidence] = Field(default_factory=list)
+    model: str | None = None
+    created_at: str
+
+
 class Answer(BaseModel):
     answer: str
     sources: list[Evidence]
     model: str | None = None
+    history_item: AskHistoryItem | None = None
 
 
 class CompareRequest(ModelOptions):

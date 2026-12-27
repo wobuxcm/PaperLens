@@ -12,7 +12,7 @@ import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
@@ -304,15 +304,23 @@ def _resolve_api_config(
 @router.get("/health", response_model=HealthResponse)
 def get_health(request: Request) -> HealthResponse:
     settings = _get_settings(request)
-    local = not settings.lan_mode or on_host(request)
+    server_mode = bool(getattr(request.app.state, "server_mode", False))
+    is_local_host = on_host(request) and urlsplit(str(request.url)).hostname in {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+    }
+    local_client = not server_mode and (not settings.lan_mode or is_local_host)
     return HealthResponse(
         status="ok",
         version=__version__,
-        exchange_dir=str(settings.exchange_dir) if local else "",
-        project_root=str(settings.project_root) if local else None,
-        data_dir=str(settings.data_dir) if local else None,
-        db_path=str(settings.db_path) if local else None,
+        exchange_dir=str(settings.exchange_dir) if local_client else "",
+        project_root=str(settings.project_root) if local_client else None,
+        data_dir=str(settings.data_dir) if local_client else None,
+        db_path=str(settings.db_path) if local_client else None,
         lan_mode=settings.lan_mode,
+        server_mode=server_mode,
+        local_zotero_available=local_client,
     )
 
 

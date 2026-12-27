@@ -79,6 +79,7 @@ def create_app(
         allow_headers=["*"],
     )
     server_password = load_server_auth_password(resolved_settings.env_file)
+    application.state.server_mode = bool(server_password)
     if server_password:
         configure_server_auth(application, server_password)
     elif resolved_settings.lan_mode:

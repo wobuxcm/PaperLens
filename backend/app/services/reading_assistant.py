@@ -190,15 +190,22 @@ async def answer_question(paper: PaperSummary, sentences: list[SentenceItem], bo
         else:
             label = "相关原文摘录"
         return Answer(answer=f"{label}（P.{first.page_num}）\n{first.translation or first.text}", sources=sources)
-    prompt = json.dumps({
+    prompt_payload: dict[str, object] = {
         "任务": "寻找最早明确定义并解释物理含义，区分首次出现和首次定义" if definition else "回答问题并解释所选内容",
         "问题或符号": body.question, "论文": paper.title, "选段页码": body.page_num,
         "选段": body.excerpt[:2200], "证据": [_quote(e) for e in sources],
-    }, ensure_ascii=False)
+    }
+    if body.follow_up_context:
+        prompt_payload["前几轮追问上下文"] = [
+            {"问": turn.question, "答": turn.answer}
+            for turn in body.follow_up_context
+        ]
+    prompt = json.dumps(prompt_payload, ensure_ascii=False)
     system_prompt = (
         "你是中文工科论文阅读助手。仅根据给出的论文片段、公式和证据回答。没有依据时直接指出。"
         "区分文中原话与解释，保留符号、量纲和假设。每个关键结论引用给出的 [S编号]，不要编造编号或页码。"
         "如果附有公式截图或手写批注/草稿图，数学表达式和手写推导以图片为准。需要推导时分步说明，数学使用 $...$ 或 $$...$$。"
+        "若提供了前几轮追问上下文，仅用于衔接指代与追问，关键结论仍须依据论文证据。"
     )
     if annotated_image_url is not None:
         response = await complete(config, system_prompt, prompt, image_data_url=annotated_image_url)

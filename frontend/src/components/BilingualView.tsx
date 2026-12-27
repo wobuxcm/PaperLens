@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { getPaperSentenceRects } from '../api/client';
 import type {
+  AskHistoryItem,
   Box,
   HighlightColor,
   HighlightCreateInput,
@@ -43,6 +44,7 @@ import type {
   InkStrokeCreateInput,
   InkStrokeItem,
 } from '../research/api';
+import { AskAnchorsLayer } from '../research/AskAnchors';
 import {
   HIGHLIGHT_COLORS,
   HIGHLIGHT_COLOR_ORDER,
@@ -432,6 +434,10 @@ interface BilingualPdfPageProps {
   selectedHighlightId?: string | null;
   onSelectHighlight?: (highlight: HighlightItem, anchorRect: DOMRect) => void;
   onFinishHighlightDrag?: (pageNum: number, rect: Box) => void;
+  pageAskHistory?: AskHistoryItem[];
+  askInkActive?: boolean;
+  onOpenAskHistoryItem?: (item: AskHistoryItem) => void;
+  onDeleteAskHistoryItem?: (item: AskHistoryItem) => void;
   pageInkStrokes?: InkStrokeItem[];
   inkTool?: InkActiveTool;
   inkColor?: string;
@@ -493,6 +499,10 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
   selectedHighlightId = null,
   onSelectHighlight,
   onFinishHighlightDrag,
+  pageAskHistory = [],
+  askInkActive = false,
+  onOpenAskHistoryItem,
+  onDeleteAskHistoryItem,
   pageInkStrokes = [],
   inkTool = 'off',
   inkColor = '#1e293b',
@@ -762,6 +772,10 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
     >
       <div className="bi-pdf-page-tag">PAGE {pageNum}</div>
       <div
+        className="bi-pdf-page-frame"
+        style={{ position: 'relative', width: cropWidth, height: fullHeight }}
+      >
+      <div
         ref={(el) => registerPageEl(pageNum, el)}
         className={`bi-pdf-page-crop ${isCropped ? 'is-cropped' : ''}`}
         data-cropped={isCropped ? 'true' : 'false'}
@@ -955,6 +969,18 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
         )}
         </div>
       </div>
+      {paneKind === 'original' && onOpenAskHistoryItem && pageAskHistory.length > 0 && (
+        <AskAnchorsLayer
+          items={pageAskHistory}
+          paperId={paperId}
+          pageNum={pageNum}
+          inkActive={askInkActive}
+          cropBox={cropBox}
+          onOpenItem={onOpenAskHistoryItem}
+          onDeleteItem={onDeleteAskHistoryItem}
+        />
+      )}
+      </div>
     </div>
   );
 };
@@ -968,6 +994,9 @@ export interface BilingualViewProps {
   referenceEvents: ReferenceEvents;
   pinnedIds?: Set<string>;
   highlights?: HighlightItem[];
+  askHistory?: AskHistoryItem[];
+  onOpenAskHistoryItem?: (item: AskHistoryItem) => void;
+  onDeleteAskHistoryItem?: (item: AskHistoryItem) => void;
   initialPageNum?: number;
   jumpToPageRequest?: PageJumpRequest | null;
   expandedGlossSeqIds: Set<string>;
@@ -1077,6 +1106,9 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   referenceEvents,
   pinnedIds,
   highlights = [],
+  askHistory,
+  onOpenAskHistoryItem,
+  onDeleteAskHistoryItem,
   initialPageNum,
   jumpToPageRequest,
   expandedGlossSeqIds,
@@ -1854,6 +1886,22 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     }
     return hlByPage;
   }, [highlights]);
+
+  const askHistoryByPage = useMemo(() => {
+    const map = new Map<number, AskHistoryItem[]>();
+    if (!askHistory || askHistory.length === 0) {
+      return map;
+    }
+    for (const item of askHistory) {
+      const list = map.get(item.page_num);
+      if (list) {
+        list.push(item);
+      } else {
+        map.set(item.page_num, [item]);
+      }
+    }
+    return map;
+  }, [askHistory]);
 
   const sentenceOverlaysByPage = useMemo(() => {
     const map = new Map<number, PdfSentenceOverlay[]>();
@@ -3342,6 +3390,10 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                   selectedHighlightId={activeSelectedHighlight?.item.id ?? null}
                   onSelectHighlight={handleSelectHighlight}
                   onFinishHighlightDrag={handleFinishHighlightDrag}
+                  pageAskHistory={askHistoryByPage.get(pageNum) ?? []}
+                  askInkActive={isInkActive && inkVisible}
+                  onOpenAskHistoryItem={onOpenAskHistoryItem}
+                  onDeleteAskHistoryItem={onDeleteAskHistoryItem}
                   pageInkStrokes={pdfInkByPage.get(pageNum) ?? []}
                   inkTool={inkTool}
                   inkColor={activeInkStyle.color}

@@ -81,7 +81,12 @@ def test_server_auth_blocks_unauthenticated_and_allows_login(tmp_path: Path, mon
     assert client.get("/assets/app.js").status_code == 200
     health = client.get("/api/health")
     assert health.status_code == 200
-    assert health.json()["status"] == "ok"
+    health_data = health.json()
+    assert health_data["status"] == "ok"
+    assert health_data["server_mode"] is True
+    assert health_data["local_zotero_available"] is False
+    assert health_data["exchange_dir"] == ""
+    assert health_data["project_root"] is None
 
     # Server-local filesystem routes remain blocked even after login
     assert client.get("/api/zotero/status").status_code == 403
@@ -118,3 +123,25 @@ def test_server_auth_rate_limits_bruteforce(tmp_path: Path, monkeypatch) -> None
         headers={"X-Real-IP": "203.0.113.99", "Accept": "application/json"},
     )
     assert other.status_code == 200
+
+
+def test_local_mode_health_enables_local_zotero(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("PAPERLENS_SERVER_PASSWORD", raising=False)
+    settings = build_settings(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        exchange_dir=tmp_path / "exchange",
+        frontend_dist_dir=tmp_path / "frontend_dist",
+        env_file=tmp_path / ".env",
+        host="127.0.0.1",
+        port=8765,
+    )
+    app = create_app(settings=settings, enable_watcher=False)
+    client = TestClient(app)
+
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    data = health.json()
+    assert data["server_mode"] is False
+    assert data["local_zotero_available"] is True
+    assert data["exchange_dir"] == str(settings.exchange_dir)

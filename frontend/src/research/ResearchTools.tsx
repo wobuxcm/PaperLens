@@ -1,5 +1,5 @@
 import type { PaperSummary } from '../types/paper';
-import type { GlobalSearchHit, Jump, ModelConfig, SaveCard, ToolTarget } from './api';
+import type { AskHistoryItem, GlobalSearchHit, Jump, ModelConfig, SaveCard, ToolTarget } from './api';
 import { Ask } from './Ask';
 import { Vocabulary } from './Vocabulary';
 import { Compare } from './Compare';
@@ -25,6 +25,10 @@ export interface ToolProps {
   hasNotes?: boolean;
   onAppendToNotes?: (markdown: string) => void;
   onJumpToGlobalHit?: (hit: GlobalSearchHit) => void;
+  askHistory?: AskHistoryItem[];
+  onAskHistoryCreated?: (item: AskHistoryItem) => void;
+  onAskHistoryDeleted?: (entryId: string) => void;
+  onAskHistoryCleared?: () => void;
 }
 
 export type PaperTools = ToolProps & { paper: PaperSummary };

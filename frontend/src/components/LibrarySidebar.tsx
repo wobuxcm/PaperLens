@@ -179,6 +179,10 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
     }, 3500);
   };
 
+  const isServerMode = Boolean(health?.server_mode);
+  const showLocalZotero = health
+    ? (health.local_zotero_available ?? !health.server_mode)
+    : false;
   const unimportedZoteroCount = zoteroStatus
     ? Math.max(0, zoteroStatus.pdf_count - zoteroStatus.imported_count)
     : 0;
@@ -186,7 +190,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
   return (
     <aside className="library-sidebar" aria-label="论文库与工具配置">
       <div className="sidebar-mobile-head">
-        <span>本地论文库</span>
+        <span>{isServerMode ? '云端论文库' : '本地论文库'}</span>
         <button
           type="button"
           className="icon-close-sm"
@@ -234,25 +238,27 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
         </div>
 
         <div className="sidebar-quick-actions">
-          <button
-            type="button"
-            className="zotero-import-btn"
-            onClick={() => void onImportZotero()}
-            disabled={isZoteroImporting}
-            title={
-              zoteroStatus?.installed
-                ? `只读扫描 ${zoteroStatus.storage_dir}（共 ${zoteroStatus.pdf_count} 篇，已导入 ${zoteroStatus.imported_count} 篇）`
-                : '从本地 Zotero 文献库只读导入 PDF'
-            }
-          >
-            {isZoteroImporting ? <Loader2 size={14} className="spin" /> : <FolderInput size={14} />}
-            <span>{isZoteroImporting ? '正在只读导入...' : '从 Zotero 导入'}</span>
-            {unimportedZoteroCount > 0 ? (
-              <span className="zotero-badge-pending">+{unimportedZoteroCount}</span>
-            ) : zoteroStatus && zoteroStatus.imported_count > 0 ? (
-              <span className="zotero-badge-synced">{zoteroStatus.imported_count}</span>
-            ) : null}
-          </button>
+          {showLocalZotero && (
+            <button
+              type="button"
+              className="zotero-import-btn"
+              onClick={() => void onImportZotero()}
+              disabled={isZoteroImporting}
+              title={
+                zoteroStatus?.installed
+                  ? `只读扫描 ${zoteroStatus.storage_dir}（共 ${zoteroStatus.pdf_count} 篇，已导入 ${zoteroStatus.imported_count} 篇）`
+                  : '从本地 Zotero 文献库只读导入 PDF'
+              }
+            >
+              {isZoteroImporting ? <Loader2 size={14} className="spin" /> : <FolderInput size={14} />}
+              <span>{isZoteroImporting ? '正在只读导入...' : '从 Zotero 导入'}</span>
+              {unimportedZoteroCount > 0 ? (
+                <span className="zotero-badge-pending">+{unimportedZoteroCount}</span>
+              ) : zoteroStatus && zoteroStatus.imported_count > 0 ? (
+                <span className="zotero-badge-synced">{zoteroStatus.imported_count}</span>
+              ) : null}
+            </button>
+          )}
 
           <button
             type="button"
@@ -514,30 +520,38 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
           </button>
         </div>
 
-        <button type="button" className="sidebar-guide-btn" onClick={onOpenZoteroGuide}>
-          <BookOpenCheck size={13} />
-          Zotero 双击联动指南
-        </button>
+        {showLocalZotero && (
+          <button type="button" className="sidebar-guide-btn" onClick={onOpenZoteroGuide}>
+            <BookOpenCheck size={13} />
+            Zotero 双击联动指南
+          </button>
+        )}
 
         <div
           className={`service-status ${health ? 'online' : 'offline'}`}
           title={
             health
-              ? `PaperLens v${health.version}${health.lan_mode ? ' · 局域网(iPad)' : ' · 仅本机'}${
+              ? `PaperLens v${health.version}${
+                  isServerMode
+                    ? ' · 云端服务器模式'
+                    : health.lan_mode
+                      ? ' · 局域网(iPad)'
+                      : ' · 仅本机'
+                }${
                   llmStatus?.configured
                     ? ` · ${llmStatus.provider_label} (${llmStatus.default_model})`
                     : ''
                 }`
-              : '未检测到本地后端 (127.0.0.1:8765)'
+              : '未检测到后端服务'
           }
         >
           {health ? <Wifi size={12} /> : <WifiOff size={12} />}
           <span className="service-status-text">
             {health
               ? llmStatus?.configured
-                ? `本地在线 · 阿里云百炼已接通`
-                : `本地服务在线 v${health.version}${health.lan_mode ? ' · 局域网' : ''}`
-              : '未检测到本地后端 (127.0.0.1:8765)'}
+                ? `${isServerMode ? '云端' : '本地'}在线 · 阿里云百炼已接通`
+                : `${isServerMode ? '云端' : '本地'}服务在线 v${health.version}${!isServerMode && health.lan_mode ? ' · 局域网' : ''}`
+              : '未检测到后端服务'}
           </span>
         </div>
       </div>

@@ -10,6 +10,7 @@ export interface ToolTarget {
   definition?: boolean;
   box?: Box;
   annotatedImageUrl?: string;
+  historyId?: string;
 }
 export type Jump = (paperId: string, page: number, seqId?: string, blockId?: string) => void;
 export type SaveCard = (page: number, thought: string, source: string, method?: boolean) => Promise<boolean>;
@@ -38,10 +39,30 @@ export interface Evidence {
   translation: string;
   match: 'context' | 'definition' | 'mention';
 }
+export interface AskFollowUpTurn {
+  question: string;
+  answer: string;
+}
+export interface AskHistoryItem {
+  id: string;
+  paper_id: string;
+  page_num: number;
+  mode: 'ask' | 'definition';
+  question: string;
+  excerpt: string;
+  seq_id: string | null;
+  bbox: Box | null;
+  image_thumb_data_url: string | null;
+  answer: string;
+  sources: Evidence[];
+  model: string | null;
+  created_at: string;
+}
 export interface Answer {
   answer: string;
   sources: Evidence[];
   model: string | null;
+  history_item?: AskHistoryItem | null;
 }
 export type Dimension = 'method' | 'metrics' | 'limitations';
 export type Cell = { text: string; source: Evidence | null };
@@ -175,7 +196,16 @@ export const ask = (id: string, data: ModelConfig & {
   question: string; page_num: number; excerpt: string; seq_id?: string; mode: 'ask' | 'definition'; use_ai: boolean;
   image_bbox?: Box;
   image_data_url?: string;
+  anchor_bbox?: Box;
+  save_history?: boolean;
+  follow_up_context?: AskFollowUpTurn[];
 }) => json<Answer>(base(id) + '/ask', data);
+export const listAskHistory = (id: string) =>
+  requestJson<AskHistoryItem[]>(base(id) + '/ask-history');
+export const deleteAskHistoryItem = (id: string, entryId: string) =>
+  requestJson<{ ok: boolean }>(base(id) + '/ask-history/' + encodeURIComponent(entryId), { method: 'DELETE' });
+export const clearAskHistory = (id: string) =>
+  requestJson<{ ok: boolean }>(base(id) + '/ask-history', { method: 'DELETE' });
 export const compare = (ids: string[], config: ModelConfig | null) =>
   json<Comparison>('/api/compare', { paper_ids: ids, use_ai: Boolean(config), ...config });
 export const languages = () => requestJson<string[]>('/api/recognition/languages');

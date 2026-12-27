@@ -7,8 +7,8 @@ interface QuickNotePopoverProps {
   draft: QuickNoteDraft;
   hasApiAvailable: boolean;
   isAiSummarizing: boolean;
-  onSaveManual: (category: NoteCategory, thought: string) => Promise<void>;
-  onSaveAiDigest: (category: NoteCategory, thought: string) => Promise<void>;
+  onSaveManual: (category: NoteCategory, thought: string, includeCrop: boolean) => Promise<void>;
+  onSaveAiDigest: (category: NoteCategory, thought: string, includeCrop: boolean) => Promise<void>;
   onClose: () => void;
   onResearch: (type: 'ask' | 'definition' | 'recognition') => void;
 }
@@ -27,6 +27,7 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
 }) => {
   const [category, setCategory] = useState<NoteCategory>('quote');
   const [thought, setThought] = useState('');
+  const [includeCrop, setIncludeCrop] = useState(() => Boolean(draft.cropUrl));
   const [isSaving, setIsSaving] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -34,6 +35,7 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
   useEffect(() => {
     setCategory('quote');
     setThought('');
+    setIncludeCrop(Boolean(draft.cropUrl));
     setIsSaving(false);
     const focusTimer = window.setTimeout(() => {
       textareaRef.current?.focus();
@@ -67,13 +69,16 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
 
   const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const estHeight = draft.cropUrl ? 430 : POPOVER_EST_HEIGHT;
   const left = Math.max(12, Math.min(draft.x + 8, viewportW - POPOVER_EST_WIDTH - 12));
-  const top = Math.max(12, Math.min(draft.y + 8, viewportH - POPOVER_EST_HEIGHT - 12));
+  const top = Math.max(12, Math.min(draft.y + 8, viewportH - estHeight - 12));
 
   const cleanSource = draft.sourceText.replace(/\s+/g, ' ').trim();
   const cleanTrans = (draft.translatedText ?? '').replace(/\s+/g, ' ').trim();
+  const hasCrop = Boolean(draft.cropUrl);
+  const showResearchTools = draft.source !== 'lasso';
   const busy = isSaving || isAiSummarizing;
-  const canManualSave = Boolean(thought.trim() || cleanSource);
+  const canManualSave = Boolean(thought.trim() || cleanSource || (hasCrop && includeCrop));
 
   const triggerManualSave = async (): Promise<void> => {
     if (busy || !canManualSave) {
@@ -81,7 +86,7 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
     }
     setIsSaving(true);
     try {
-      await onSaveManual(category, thought.trim());
+      await onSaveManual(category, thought.trim(), hasCrop && includeCrop);
     } finally {
       setIsSaving(false);
     }
@@ -91,7 +96,7 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
     if (busy || !hasApiAvailable || !cleanSource) {
       return;
     }
-    await onSaveAiDigest(category, thought.trim());
+    await onSaveAiDigest(category, thought.trim(), hasCrop && includeCrop);
   };
 
   return (
@@ -124,11 +129,33 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
         </button>
       </div>
 
-      <div className="pl-note-tools">
-        <button type="button" disabled={busy} onClick={() => onResearch('ask')}><MessageCircleQuestion size={14}/>问论文</button>
-        <button type="button" disabled={busy} onClick={() => onResearch('definition')}><Search size={14}/>符号溯源</button>
-        <button type="button" disabled={busy} onClick={() => onResearch('recognition')}><ScanLine size={14}/>框选解析</button>
-      </div>
+      {showResearchTools && (
+        <div className="pl-note-tools">
+          <button type="button" disabled={busy} onClick={() => onResearch('ask')}><MessageCircleQuestion size={14}/>问论文</button>
+          <button type="button" disabled={busy} onClick={() => onResearch('definition')}><Search size={14}/>符号溯源</button>
+          <button type="button" disabled={busy} onClick={() => onResearch('recognition')}><ScanLine size={14}/>框选解析</button>
+        </div>
+      )}
+      {hasCrop && draft.cropUrl && (
+        <div className="quick-note-crop-section">
+          <label className="quick-note-crop-toggle">
+            <input
+              type="checkbox"
+              checked={includeCrop}
+              disabled={busy}
+              onChange={(e) => setIncludeCrop(e.target.checked)}
+            />
+            <span>附带选区裁图（P.{draft.pageNum}）</span>
+          </label>
+          {includeCrop && (
+            <img
+              className="quick-note-crop-thumb"
+              src={draft.cropUrl}
+              alt={`第 ${draft.pageNum} 页圈选裁图预览`}
+            />
+          )}
+        </div>
+      )}
       {cleanSource ? (
         <div className="quick-note-preview">
           <p className="quick-note-preview-en" title={cleanSource}>
@@ -140,11 +167,11 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
             </p>
           )}
         </div>
-      ) : (
+      ) : !(hasCrop && includeCrop) ? (
         <div className="quick-note-preview empty">
           <span>记录一条关联到第 {draft.pageNum} 页的灵感或批注</span>
         </div>
-      )}
+      ) : null}
 
       <div className="note-tag-row" role="radiogroup" aria-label="选择笔记标签">
         {NOTE_CATEGORIES.map((item) => (

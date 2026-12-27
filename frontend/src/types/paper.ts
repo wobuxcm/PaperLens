@@ -3,6 +3,8 @@ export interface HealthResponse {
   version: string;
   exchange_dir: string;
   lan_mode: boolean;
+  server_mode?: boolean;
+  local_zotero_available?: boolean;
 }
 
 export interface GlossaryTerm {
@@ -465,6 +467,9 @@ export interface QuickNoteDraft {
   sourceText: string;
   translatedText?: string;
   seqId?: string;
+  box?: [number, number, number, number];
+  cropUrl?: string;
+  source?: 'lasso' | 'context';
 }
 
 export interface PageJumpRequest {

@@ -20,6 +20,8 @@ class HealthResponse(BaseModel):
     version: str
     exchange_dir: str
     lan_mode: bool
+    server_mode: bool = False
+    local_zotero_available: bool = True
     project_root: str | None = None
     data_dir: str | None = None
     db_path: str | None = None

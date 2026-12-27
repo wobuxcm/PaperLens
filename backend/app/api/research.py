@@ -13,7 +13,7 @@ from app.parser.references import (
     extract_paper_outline, extract_paper_references, render_page_crop_png,
 )
 from app.research_models import (
-    Answer, AskRequest, CompareRequest, CompareResponse,
+    Answer, AskHistoryItem, AskRequest, CompareRequest, CompareResponse,
     GlobalSearchResponse, GlobalSearchScope,
     HighlightCreate, HighlightItem, HighlightPatch,
     InkBulkDeleteResponse, InkLayer, InkStrokeBatchCreate,
@@ -112,11 +112,57 @@ async def ask(request: Request, paper_id: str, body: AskRequest) -> Answer:
                 raise HTTPException(404, "无法读取选段所在的原页。")
             image = await run_in_threadpool(render_page_crop_png, Path(record["file_path"]),
                                             body.page_num, *body.image_bbox, dpi=200)
-        return await answer_question(paper, sentences, body, model, image=image)
+        result = await answer_question(paper, sentences, body, model, image=image)
+        if body.save_history:
+            bbox = body.anchor_bbox if body.anchor_bbox is not None else body.image_bbox
+            result.history_item = await run_in_threadpool(
+                research.save_ask_history,
+                db,
+                paper_id=paper_id,
+                page_num=body.page_num,
+                mode=body.mode,
+                question=body.question,
+                excerpt=body.excerpt,
+                seq_id=body.seq_id,
+                bbox=bbox,
+                image_data_url=body.image_data_url,
+                answer=result.answer,
+                sources=result.sources,
+                model=result.model,
+            )
+        return result
     except ResearchModelError as exc:
         raise HTTPException(502, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, NOT_FOUND) from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/papers/{paper_id}/ask-history")
+def get_ask_history(request: Request, paper_id: str) -> list[AskHistoryItem]:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    return research.list_ask_history(db, paper_id)
+
+
+@router.delete("/papers/{paper_id}/ask-history/{entry_id}")
+def remove_ask_history_item(
+    request: Request, paper_id: str, entry_id: str
+) -> OkResponse:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    if not research.delete_ask_history_item(db, paper_id, entry_id):
+        raise HTTPException(404, "未找到对应的问答历史记录。")
+    return OkResponse()
+
+
+@router.delete("/papers/{paper_id}/ask-history")
+def clear_ask_history(request: Request, paper_id: str) -> OkResponse:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    research.clear_ask_history(db, paper_id)
+    return OkResponse()
 
 
 @router.post("/compare")

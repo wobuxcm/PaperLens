@@ -28,12 +28,15 @@ import {
   bulkDeleteInkStrokes,
   createHighlight,
   createInkStrokes,
+  deleteAskHistoryItem,
   deleteHighlight,
   deleteInkStroke,
+  listAskHistory,
   listHighlights,
   listInkStrokes,
   pageImage,
   patchHighlight,
+  type AskHistoryItem,
   type GlobalSearchHit,
   type HighlightCreateInput,
   type HighlightItem,
@@ -440,6 +443,9 @@ export const App: React.FC = () => {
   // Upgrade 1: Persistent PDF highlights
   const [highlights, setHighlights] = useState<HighlightItem[]>([]);
   const [focusedHighlight, setFocusedHighlight] = useState<{ id: string; pageNum: number; nonce: number } | null>(null);
+
+  // Scheme C: Persistent AI Q&A history & page-edge anchors
+  const [askHistory, setAskHistory] = useState<AskHistoryItem[]>([]);
 
   // Scheme 2: Persistent freehand ink & per-page scratchpad state (shared across View C & View A)
   const [inkStrokes, setInkStrokes] = useState<InkStrokeItem[]>([]);
@@ -1034,6 +1040,18 @@ export const App: React.FC = () => {
               }
             });
 
+          void listAskHistory(paperId)
+            .then((items) => {
+              if (loadToken === paperLoadTokenRef.current) {
+                setAskHistory(items);
+              }
+            })
+            .catch(() => {
+              if (loadToken === paperLoadTokenRef.current) {
+                setAskHistory([]);
+              }
+            });
+
           void listInkStrokes(paperId)
             .then((items) => {
               if (loadToken === paperLoadTokenRef.current) {
@@ -1086,8 +1104,10 @@ export const App: React.FC = () => {
   // Initial boot: check health, Zotero status & load library, restoring ?paper=<id> or sessionStorage
   useEffect(() => {
     const init = async (): Promise<void> => {
+      let bootedHealth: HealthResponse;
       try {
         const h = await getHealth();
+        bootedHealth = h;
         setHealth(h);
       } catch (err: unknown) {
         setHealth(null);
@@ -1097,7 +1117,11 @@ export const App: React.FC = () => {
         return;
       }
 
-      void refreshZoteroStatus();
+      if (bootedHealth.local_zotero_available ?? !bootedHealth.server_mode) {
+        void refreshZoteroStatus();
+      } else {
+        setZoteroStatus(null);
+      }
       void getLlmStatus()
         .then((status) => {
           setLlmStatus(status);
@@ -1151,6 +1175,7 @@ export const App: React.FC = () => {
     setPinnedDockOpen(false);
     setHighlights([]);
     setFocusedHighlight(null);
+    setAskHistory([]);
     setInkStrokes([]);
     setInkUndoStack([]);
     setInkRedoStack([]);
@@ -1635,7 +1660,9 @@ export const App: React.FC = () => {
       window.setTimeout(() => {
         mirrorLocalScratchedWordIds(paperId, []);
       }, 0);
-      void refreshZoteroStatus();
+      if (health && (health.local_zotero_available ?? !health.server_mode)) {
+        void refreshZoteroStatus();
+      }
       void getLlmStatus()
         .then((status) => {
           setLlmStatus(status);
@@ -1942,13 +1969,22 @@ export const App: React.FC = () => {
   );
 
   const handleQuickNoteSaveManual = useCallback(
-    async (category: NoteCategory, thought: string): Promise<void> => {
+    async (category: NoteCategory, thought: string, includeCrop = false): Promise<void> => {
       if (!activePaper || !quickNoteDraft) {
         return;
       }
+      const cropMarkdown =
+        includeCrop && quickNoteDraft.cropUrl
+          ? `![P.${quickNoteDraft.pageNum} 圈选截图](${quickNoteDraft.cropUrl})`
+          : '';
+      const resolvedThought = cropMarkdown
+        ? thought.trim()
+          ? `${thought.trim()}\n${cropMarkdown}`
+          : `圈选区域截图笔记\n${cropMarkdown}`
+        : thought;
       const cardMd = formatQuickNoteMarkdown({
         category,
-        thought,
+        thought: resolvedThought,
         pageNum: quickNoteDraft.pageNum,
         sourceText: quickNoteDraft.sourceText,
         translatedText: quickNoteDraft.translatedText,
@@ -1959,14 +1995,16 @@ export const App: React.FC = () => {
       await appendNoteMarkdown(
         cardMd,
         `已记入笔记 [${label} · P.${pageNum}]`,
-        '已自动同步到本地 SQLite，可在右侧「笔记 → 速记卡片」查看',
+        cropMarkdown
+          ? '已附轻量化原页裁图链接与页码锚点，可在右侧「笔记 → 速记卡片」查看'
+          : '已自动同步到本地 SQLite，可在右侧「笔记 → 速记卡片」查看',
       );
     },
     [activePaper, quickNoteDraft, appendNoteMarkdown],
   );
 
   const handleQuickNoteSaveAiDigest = useCallback(
-    async (category: NoteCategory, thought: string): Promise<void> => {
+    async (category: NoteCategory, thought: string, includeCrop = false): Promise<void> => {
       if (!activePaper || !quickNoteDraft) {
         return;
       }
@@ -1991,13 +2029,17 @@ export const App: React.FC = () => {
                 .split(/\r?\n/)
                 .map((l) => l.replace(/^[-*•]\s*/, '').trim())
                 .filter((l) => l.length > 0);
-        const cardMd = formatQuickNoteMarkdown({
+        const baseCardMd = formatQuickNoteMarkdown({
           category,
           thought,
           bullets,
           pageNum: quickNoteDraft.pageNum,
           sourceText: quickNoteDraft.sourceText,
         });
+        const cardMd =
+          includeCrop && quickNoteDraft.cropUrl
+            ? `${baseCardMd}\n  ![P.${quickNoteDraft.pageNum} 圈选截图](${quickNoteDraft.cropUrl})`
+            : baseCardMd;
         const label = getNoteCategoryLabel(category);
         const pageNum = quickNoteDraft.pageNum;
         setQuickNoteDraft(prev => prev === quickNoteDraft ? null : prev);
@@ -3277,6 +3319,47 @@ export const App: React.FC = () => {
     openTool({ panel: 'ask', draft });
   };
 
+  const handleOpenAskHistoryItem = (item: AskHistoryItem): void => {
+    openTool({
+      panel: 'ask',
+      historyId: item.id,
+      box: item.bbox ?? undefined,
+      draft: {
+        x: 0,
+        y: 0,
+        pageNum: item.page_num,
+        sourceText: item.excerpt,
+      },
+    });
+  };
+
+  const handleAskHistoryCreated = useCallback((item: AskHistoryItem): void => {
+    setAskHistory((prev) => [item, ...prev.filter((entry) => entry.id !== item.id)]);
+  }, []);
+
+  const handleAskHistoryDeleted = useCallback((entryId: string): void => {
+    setAskHistory((prev) => prev.filter((entry) => entry.id !== entryId));
+  }, []);
+
+  const handleAskHistoryCleared = useCallback((): void => {
+    setAskHistory([]);
+  }, []);
+
+  const handleDeleteAskHistoryFromAnchor = useCallback(
+    (item: AskHistoryItem): void => {
+      void deleteAskHistoryItem(item.paper_id, item.id)
+        .then(() => {
+          setAskHistory((prev) => prev.filter((entry) => entry.id !== item.id));
+          notify('success', '已删除该条问答记录');
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : '删除问答记录失败';
+          notify('error', '删除问答记录失败', msg);
+        });
+    },
+    [notify],
+  );
+
   const extractFallbackExcerptForBox = (
     pageNum: number,
     bbox: [number, number, number, number],
@@ -3351,6 +3434,7 @@ export const App: React.FC = () => {
 
     if (action === 'quicknote') {
       setActiveRefHover(null);
+      const cropUrl = pageImage(activePaper.id, payload.pageNum, payload.bbox);
       setQuickNoteDraft({
         x: Math.round((typeof window !== 'undefined' ? window.innerWidth : 1024) * 0.44),
         y: Math.round((typeof window !== 'undefined' ? window.innerHeight : 768) * 0.24),
@@ -3359,6 +3443,9 @@ export const App: React.FC = () => {
         seqId: resolvedSeqId,
         sourceText: resolvedText,
         translatedText: resolvedTranslated || undefined,
+        box: payload.bbox,
+        cropUrl,
+        source: 'lasso',
       });
       return;
     }
@@ -3378,33 +3465,16 @@ export const App: React.FC = () => {
       return;
     }
 
-    if (action === 'recognition') {
-      openTool({
-        panel: 'recognition',
-        box: payload.bbox,
-        draft: {
-          x: 0,
-          y: 0,
-          pageNum: payload.pageNum,
-          sourceText: '',
-        },
-      });
-      return;
-    }
-
-    const cropUrl = pageImage(activePaper.id, payload.pageNum, payload.bbox);
-    const noteCard = formatQuickNoteMarkdown({
-      category: 'quote',
-      pageNum: payload.pageNum,
-      thought: `圈选区域截图笔记\n![P.${payload.pageNum} 圈选截图](${cropUrl})`,
-      sourceText: resolvedText || undefined,
+    openTool({
+      panel: 'recognition',
+      box: payload.bbox,
+      draft: {
+        x: 0,
+        y: 0,
+        pageNum: payload.pageNum,
+        sourceText: '',
+      },
     });
-    setNotesOpen(true);
-    void appendNoteMarkdown(
-      noteCard,
-      `已将 P.${payload.pageNum} 圈选区域记入笔记`,
-      '已附轻量化原页裁图链接与页码锚点',
-    );
   };
 
   const handleAskScratchpad = (pageNum: number, dataUrl: string): void => {
@@ -3668,6 +3738,9 @@ export const App: React.FC = () => {
                 onRefreshGloss={(seqId) => fetchGlossForSeq(seqId, true)}
                 onAddToNotes={handleAddToNotes}
                 onOpenQuickNote={setQuickNoteDraft}
+                askHistory={askHistory}
+                onOpenAskHistoryItem={handleOpenAskHistoryItem}
+                onDeleteAskHistoryItem={handleDeleteAskHistoryFromAnchor}
                 highlights={highlights}
                 focusedHighlight={focusedHighlight}
                 onCreateHighlight={handleCreateHighlight}
@@ -3723,6 +3796,9 @@ export const App: React.FC = () => {
                 referenceEvents={referenceEvents}
                 pinnedIds={pinnedIds}
                 highlights={highlights}
+                askHistory={askHistory}
+                onOpenAskHistoryItem={handleOpenAskHistoryItem}
+                onDeleteAskHistoryItem={handleDeleteAskHistoryFromAnchor}
                 focusedHighlight={focusedHighlight}
                 onCreateHighlight={handleCreateHighlight}
                 onUpdateHighlight={handleUpdateHighlight}
@@ -3930,7 +4006,7 @@ export const App: React.FC = () => {
           isAiSummarizing={isAiNoteSummarizing}
           onSaveManual={handleQuickNoteSaveManual}
           onResearch={kind => openTool({ panel: kind === 'recognition' ? 'recognition' : 'ask',
-            draft: quickNoteDraft, definition: kind === 'definition' })}
+            box: quickNoteDraft.box, draft: quickNoteDraft, definition: kind === 'definition' })}
           onSaveAiDigest={handleQuickNoteSaveAiDigest}
           onClose={() => setQuickNoteDraft(null)}
         />
@@ -4021,6 +4097,10 @@ export const App: React.FC = () => {
             pinnedFigureLabels={pinnedItems.map((item) => item.displayLabel)}
             highlightCount={highlights.length}
             hasNotes={noteContent.trim().length > 0}
+            askHistory={askHistory}
+            onAskHistoryCreated={handleAskHistoryCreated}
+            onAskHistoryDeleted={handleAskHistoryDeleted}
+            onAskHistoryCleared={handleAskHistoryCleared}
             onAppendToNotes={(markdown) => {
               setNotesOpen(true);
               void appendNoteMarkdown(markdown, '组会汇报讲稿已追加到本篇笔记');
