@@ -15,7 +15,6 @@ import {
   Crop,
   FileText,
   Filter,
-  Highlighter,
   Languages,
   Link2,
   Link2Off,
@@ -36,8 +35,6 @@ import { getPaperSentenceRects } from '../api/client';
 import type {
   AskHistoryItem,
   Box,
-  HighlightColor,
-  HighlightCreateInput,
   HighlightItem,
   HighlightPatchInput,
   InkLayer,
@@ -46,8 +43,6 @@ import type {
 } from '../research/api';
 import { AskAnchorsLayer } from '../research/AskAnchors';
 import {
-  HIGHLIGHT_COLORS,
-  HIGHLIGHT_COLOR_ORDER,
   HighlightPopover,
   PdfHighlightOverlay,
 } from '../research/Highlights';
@@ -429,12 +424,9 @@ interface BilingualPdfPageProps {
   references?: PaperReferencesResponse | null;
   referenceEvents?: ReferenceEvents;
   pageHighlights?: HighlightItem[];
-  highlightDrawMode?: boolean;
-  highlightColor?: HighlightColor;
   pulsingHighlightId?: string | null;
   selectedHighlightId?: string | null;
   onSelectHighlight?: (highlight: HighlightItem, anchorRect: DOMRect) => void;
-  onFinishHighlightDrag?: (pageNum: number, rect: Box) => void;
   pageAskHistory?: AskHistoryItem[];
   askInkActive?: boolean;
   onOpenAskHistoryItem?: (item: AskHistoryItem) => void;
@@ -496,12 +488,9 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
   references = null,
   referenceEvents,
   pageHighlights = [],
-  highlightDrawMode = false,
-  highlightColor = 'yellow',
   pulsingHighlightId = null,
   selectedHighlightId = null,
   onSelectHighlight,
-  onFinishHighlightDrag,
   pageAskHistory = [],
   askInkActive = false,
   onOpenAskHistoryItem,
@@ -539,144 +528,10 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [nearby, setNearby] = useState(false);
-  const [dragState, setDragState] = useState<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    curX: number;
-    curY: number;
-  } | null>(null);
-  const dragStateRef = useRef(dragState);
-  dragStateRef.current = dragState;
 
-  useEffect(() => {
-    if (!highlightDrawMode) {
-      setDragState(null);
-    }
-  }, [highlightDrawMode]);
-
-  const getNormalizedStagePoint = (
-    clientX: number,
-    clientY: number,
-  ): { nx: number; ny: number } | null => {
-    const stageEl = stageRef.current;
-    if (!stageEl) {
-      return null;
-    }
-    const rect = stageEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return null;
-    }
-    const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-    return { nx, ny };
-  };
-
-  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (paneKind !== 'original' || !highlightDrawMode || e.button !== 0 || selectedHighlightId) {
-      return;
-    }
-    if (e.target instanceof Element && e.target.closest('button, [data-no-canvas-pointer="true"]')) {
-      return;
-    }
-    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
-    if (!pt) {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic pointer events that lack an active browser pointer
-    }
-    setDragState({
-      pointerId: e.pointerId,
-      startX: pt.nx,
-      startY: pt.ny,
-      curX: pt.nx,
-      curY: pt.ny,
-    });
-  };
-
-  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
-    const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) {
-      return;
-    }
-    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
-    if (!pt) {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    setDragState({
-      ...drag,
-      curX: pt.nx,
-      curY: pt.ny,
-    });
-  };
-
-  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
-    const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) {
-      return;
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore synthetic pointer release errors
-    }
-    setDragState(null);
-    const pt = getNormalizedStagePoint(e.clientX, e.clientY);
-    const endX = pt ? pt.nx : drag.curX;
-    const endY = pt ? pt.ny : drag.curY;
-    const x0 = Math.min(drag.startX, endX);
-    const y0 = Math.min(drag.startY, endY);
-    const x1 = Math.max(drag.startX, endX);
-    const y1 = Math.max(drag.startY, endY);
-    if (x1 - x0 >= 0.012 && y1 - y0 >= 0.006 && onFinishHighlightDrag) {
-      const box: Box = [
-        Number(x0.toFixed(4)),
-        Number(y0.toFixed(4)),
-        Number(x1.toFixed(4)),
-        Number(y1.toFixed(4)),
-      ];
-      onFinishHighlightDrag(pageNum, box);
-    }
-  };
-
-  const handleStagePointerCancel = (e: React.PointerEvent<HTMLDivElement>): void => {
-    const drag = dragStateRef.current;
-    if (!drag || drag.pointerId !== e.pointerId) {
-      return;
-    }
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore synthetic pointer release errors
-    }
-    setDragState(null);
-  };
-
-  const previewRect: Box | null = dragState
-    ? [
-        Math.min(dragState.startX, dragState.curX),
-        Math.min(dragState.startY, dragState.curY),
-        Math.max(dragState.startX, dragState.curX),
-        Math.max(dragState.startY, dragState.curY),
-      ]
-    : null;
-  const isDrawingEnabled = paneKind === 'original' && highlightDrawMode;
   const isInkInteractive =
     paneKind === 'original' && inkVisible && inkTool !== 'off' && inkInputMode !== 'scroll_only';
-  const suppressOverlayPointer = isDrawingEnabled || isInkInteractive;
+  const suppressOverlayPointer = isInkInteractive;
 
   const fullWidth = Math.max(120, Math.floor(pageSize.width * scale));
   const fullHeight = Math.max(160, Math.floor(pageSize.height * scale));
@@ -791,7 +646,6 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
           ref={stageRef}
           className={[
             'bi-pdf-page-stage',
-            isDrawingEnabled ? 'is-hl-draw is-hl-draw-mode' : '',
             paneKind === 'original' && !suppressOverlayPointer ? 'pl-longpress-surface' : '',
           ]
             .filter(Boolean)
@@ -800,20 +654,12 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
             width: fullWidth,
             height: fullHeight,
             transform: cropOffsetX > 0 ? `translateX(-${cropOffsetX}px)` : undefined,
-            touchAction: isDrawingEnabled ? 'none' : undefined,
           }}
           onPointerDown={(e) => {
-            if (isDrawingEnabled) {
-              handleStagePointerDown(e);
-              return;
-            }
             if (paneKind === 'original' && !isInkInteractive && stageRef.current) {
               onLongPressStage?.(e, pageNum, stageRef.current);
             }
           }}
-          onPointerMove={isDrawingEnabled ? handleStagePointerMove : undefined}
-          onPointerUp={isDrawingEnabled ? handleStagePointerUp : undefined}
-          onPointerCancel={isDrawingEnabled ? handleStagePointerCancel : undefined}
           onContextMenu={(e) => {
             if (paneKind === 'original' && !suppressOverlayPointer && stageRef.current) {
               onContextMenuStage?.(e, pageNum, stageRef.current);
@@ -941,13 +787,11 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
           <PdfReferenceLayer index={references} page={pageNum} events={referenceEvents} />
         )}
 
-        {paneKind === 'original' && (pageHighlights.length > 0 || previewRect !== null) && (
+        {paneKind === 'original' && pageHighlights.length > 0 && (
           <PdfHighlightOverlay
             highlights={pageHighlights}
             pulsingHighlightId={pulsingHighlightId}
             selectedHighlightId={selectedHighlightId}
-            previewRect={previewRect}
-            previewColor={highlightColor}
             interactive={!isInkInteractive}
             onSelectHighlight={(hl, anchorRect) => onSelectHighlight?.(hl, anchorRect)}
           />
@@ -1030,7 +874,6 @@ export interface BilingualViewProps {
   cropMargins?: boolean;
   onToggleCropMargins?: () => void;
   focusedHighlight?: { id: string; pageNum: number; nonce: number } | null;
-  onCreateHighlight?: (input: HighlightCreateInput) => Promise<HighlightItem | null>;
   onUpdateHighlight?: (id: string, patch: HighlightPatchInput) => Promise<HighlightItem | null>;
   onDeleteHighlight?: (id: string) => Promise<void>;
   onAppendHighlightToNote?: (highlight: HighlightItem) => void;
@@ -1148,7 +991,6 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   cropMargins,
   onToggleCropMargins,
   focusedHighlight = null,
-  onCreateHighlight,
   onUpdateHighlight,
   onDeleteHighlight,
   onAppendHighlightToNote,
@@ -1242,8 +1084,6 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   const [draftTranslation, setDraftTranslation] = useState('');
   const [isSavingTranslation, setIsSavingTranslation] = useState(false);
 
-  const [highlightDrawMode, setHighlightDrawMode] = useState(false);
-  const [highlightColor, setHighlightColor] = useState<HighlightColor>('yellow');
   const [selectedHighlight, setSelectedHighlight] = useState<{
     item: HighlightItem;
     anchorRect: DOMRect;
@@ -1352,18 +1192,15 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     return { totalPdfStrokeCount: pdfCount, totalScratchpadStrokeCount: scratchpadCount };
   }, [inkStrokes]);
 
-  // Strict mutual exclusion: activating any freehand ink tool turns off rectangle highlight draw mode
+  // Dismiss highlight popover when activating freehand ink tool
   useEffect(() => {
     if (isInkActive) {
-      if (highlightDrawMode) {
-        setHighlightDrawMode(false);
-      }
       setSelectedHighlight(null);
     }
-  }, [isInkActive, highlightDrawMode]);
+  }, [isInkActive]);
 
   const longPress = useLongPress<BilingualLongPressPayload>({
-    disabled: isInkActive || highlightDrawMode || editingSeqId !== null,
+    disabled: isInkActive || editingSeqId !== null,
     onTrigger: ({ clientX, clientY, payload }) => {
       if (payload.kind === 'equation') {
         onOpenQuickNote({
@@ -1535,7 +1372,6 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     setActiveSeqId(null);
     setPulsingSeqId(null);
     setEditingSeqId(null);
-    setHighlightDrawMode(false);
     setSelectedHighlight(null);
     setPulsingHighlightId(null);
     setExpandedNoisePages(new Set());
@@ -1547,19 +1383,12 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     lastReportedPageRef.current = initPage;
   }, [paper.id, initialPageNum]);
 
-  // Turn off PDF highlight drawing mode when switching to row-aligned view (no PDF canvas)
-  useEffect(() => {
-    if (effectiveLayout === 'row_aligned' && highlightDrawMode) {
-      setHighlightDrawMode(false);
-    }
-  }, [effectiveLayout, highlightDrawMode]);
-
-  // Press Esc to exit ink tool, highlight draw mode, or clear active sentence selection
+  // Press Esc to exit ink tool or clear active sentence selection
   useEffect(() => {
     if (selectedHighlight !== null || editingSeqId !== null) {
       return;
     }
-    if (!highlightDrawMode && activeSeqId === null && inkTool === 'off') {
+    if (activeSeqId === null && inkTool === 'off') {
       return;
     }
     const onEsc = (e: KeyboardEvent): void => {
@@ -1568,17 +1397,13 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       }
       if (
         document.querySelector(
-          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .quick-note-popover, .pl-ink-lasso-popover',
+          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .pl-float-window, .quick-note-popover, .pl-ink-lasso-popover',
         )
       ) {
         return;
       }
       if (inkTool !== 'off') {
         onInkToolChange?.('off');
-        return;
-      }
-      if (highlightDrawMode) {
-        setHighlightDrawMode(false);
         return;
       }
       if (activeSeqId !== null) {
@@ -1588,7 +1413,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [highlightDrawMode, selectedHighlight, editingSeqId, activeSeqId, inkTool, onInkToolChange]);
+  }, [selectedHighlight, editingSeqId, activeSeqId, inkTool, onInkToolChange]);
 
   // Clear sentence-rect cache if sentence count changes for the active paper
   useEffect(() => {
@@ -2889,24 +2714,6 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
     [sentenceOverlaysByPage, overlayBlocksByPage],
   );
 
-  const handleFinishHighlightDrag = useCallback(
-    (pageNum: number, rect: Box): void => {
-      if (!onCreateHighlight) {
-        return;
-      }
-      const { quoteText, blockId } = extractHighlightQuoteAndBlock(pageNum, rect);
-      void onCreateHighlight({
-        page_num: pageNum,
-        rects: [rect],
-        color: highlightColor,
-        quote_text: quoteText,
-        note_text: '',
-        block_id: blockId,
-      });
-    },
-    [extractHighlightQuoteAndBlock, highlightColor, onCreateHighlight],
-  );
-
   const handlePdfLassoAction = useCallback(
     (action: InkLassoActionType, payload: InkLassoActionPayload): void => {
       if (!onLassoAction) {
@@ -3374,7 +3181,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
       </div>
       <div
         ref={pdfScrollRef}
-        className={`bi-pane-scroll bi-pdf-scroll ${highlightDrawMode ? 'is-hl-draw' : ''}`}
+        className="bi-pane-scroll bi-pdf-scroll"
         onScroll={() => handlePaneScroll('pdf')}
         onClick={handleClearOnBlankClick}
       >
@@ -3422,12 +3229,9 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                   references={references}
                   referenceEvents={referenceEvents}
                   pageHighlights={highlightsByPage.get(pageNum) ?? []}
-                  highlightDrawMode={highlightDrawMode}
-                  highlightColor={highlightColor}
                   pulsingHighlightId={pulsingHighlightId}
                   selectedHighlightId={activeSelectedHighlight?.item.id ?? null}
                   onSelectHighlight={handleSelectHighlight}
-                  onFinishHighlightDrag={handleFinishHighlightDrag}
                   pageAskHistory={askHistoryByPage.get(pageNum) ?? []}
                   askInkActive={isInkActive && inkVisible}
                   onOpenAskHistoryItem={onOpenAskHistoryItem}
@@ -4953,55 +4757,6 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             </button>
           )}
 
-          {effectiveLayout !== 'row_aligned' && onCreateHighlight && (
-            <>
-              <span className="bi-subbar-sep" aria-hidden="true" />
-              <button
-                type="button"
-                className={`mini-action-btn bi-hl-toggle-btn ${highlightDrawMode ? 'accent active is-active' : ''}`}
-                aria-pressed={highlightDrawMode}
-                onClick={() => {
-                  setHighlightDrawMode((prev) => {
-                    const next = !prev;
-                    if (next) {
-                      onInkToolChange?.('off');
-                    }
-                    return next;
-                  });
-                }}
-                title="在原版 PDF 上拖框添加荧光高亮"
-              >
-                <Highlighter size={12} />
-                高亮
-              </button>
-              {highlightDrawMode && (
-                <div
-                  className="bi-hl-color-picker"
-                  role="radiogroup"
-                  aria-label="选择荧光高亮颜色"
-                >
-                  {HIGHLIGHT_COLOR_ORDER.map((c) => {
-                    const meta = HIGHLIGHT_COLORS[c];
-                    const isSelected = highlightColor === c;
-                    return (
-                      <button
-                        key={c}
-                        type="button"
-                        role="radio"
-                        aria-checked={isSelected}
-                        className={`bi-hl-color-dot bi-hl-dot-${c} ${isSelected ? 'is-active active' : ''}`}
-                        style={{ backgroundColor: meta.hex }}
-                        onClick={() => setHighlightColor(c)}
-                        title={`${meta.label}高亮`}
-                        aria-label={`选择${meta.label}荧光高亮`}
-                      />
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          )}
-
           <span className="bi-subbar-sep" aria-hidden="true" />
 
           {isStreamingThisPaper && streamingTranslate ? (
@@ -5219,7 +4974,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
 
       {/* Enhanced Bottom Frosted Action Dock (works across PDF pane, Chinese pane & aligned grid) */}
       {(() => {
-        if (effectiveLayout === 'dual_pdf' || editingSeqId !== null || isInkActive || highlightDrawMode) {
+        if (effectiveLayout === 'dual_pdf' || editingSeqId !== null || isInkActive) {
           return null;
         }
         const dockSentence =

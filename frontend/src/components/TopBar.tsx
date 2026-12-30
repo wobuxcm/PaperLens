@@ -43,6 +43,7 @@ export interface TopBarProps {
   activeView: ActiveView;
   sidebarOpen: boolean;
   notesOpen: boolean;
+  chatOpen?: boolean;
   onToggleSidebar: () => void;
   onToggleNotes: () => void;
   onAsk: () => void;
@@ -78,6 +79,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeView,
   sidebarOpen,
   notesOpen,
+  chatOpen = false,
   onToggleSidebar,
   onToggleNotes,
   onAsk,
@@ -260,6 +262,19 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="topbar-sep" aria-hidden="true" />
 
           {paper && (
+            <button
+              type="button"
+              className={`icon-toggle-btn topbar-chat-btn ${chatOpen ? 'active' : ''}`}
+              aria-pressed={chatOpen}
+              onClick={onAsk}
+              title="打开论文 AI 对话（通读全文、支持套索圈选带图提问与 /compact 压缩）"
+            >
+              <MessageCircleQuestion size={14} />
+              <span>AI 对话</span>
+            </button>
+          )}
+
+          {paper && (
             <div className="topbar-study-wrap" ref={studyMenuRef}>
               <button
                 type="button"
@@ -270,7 +285,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 }}
                 aria-haspopup="menu"
                 aria-expanded={studyMenuOpen}
-                title="研读工具：30 秒速览卡 / 符号与缩写速查 / 问论文 / 高级解析 / 组会讲稿 / 导出精读归档"
+                title="研读工具：30 秒速览卡 / 符号与缩写速查 / 组会讲稿 / 导出精读归档 / 扫描页 OCR 补录"
               >
                 <Sparkles size={14} />
                 <span>研读</span>
@@ -312,36 +327,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                       </div>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="topbar-study-item"
-                    onClick={() => {
-                      setStudyMenuOpen(false);
-                      onAsk();
-                    }}
-                  >
-                    <MessageCircleQuestion size={14} />
-                    <div className="topbar-study-item-copy">
-                      <strong>问论文</strong>
-                      <span>问答与符号首次定义检索</span>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="topbar-study-item"
-                    onClick={() => {
-                      setStudyMenuOpen(false);
-                      onRecognize();
-                    }}
-                  >
-                    <ScanLine size={14} />
-                    <div className="topbar-study-item-copy">
-                      <strong>高级解析</strong>
-                      <span>按需识别扫描页、公式与表格</span>
-                    </div>
-                  </button>
                   {onOpenSeminarBrief && (
                     <button
                       type="button"
@@ -381,6 +366,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                       </div>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="topbar-study-item"
+                    onClick={() => {
+                      setStudyMenuOpen(false);
+                      onRecognize();
+                    }}
+                  >
+                    <ScanLine size={14} />
+                    <div className="topbar-study-item-copy">
+                      <strong>扫描页 OCR 补录</strong>
+                      <span>纯图片扫描 PDF 识别并补写译文</span>
+                    </div>
+                  </button>
                 </div>
               )}
             </div>

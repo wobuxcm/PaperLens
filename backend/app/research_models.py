@@ -478,3 +478,87 @@ class InkBulkDeleteResponse(BaseModel):
     ok: bool = True
     deleted: int
 
+
+ChatMessageRole = Literal["user", "assistant", "summary"]
+ChatContextMode = Literal["full", "focused"]
+
+
+class ChatAttachmentInput(StrictRequest):
+    page_num: int = Field(ge=1)
+    quote_text: str = Field(default="", max_length=4000)
+    bbox: Area | None = None
+    seq_id: str | None = Field(default=None, max_length=80)
+    image_data_url: str | None = Field(default=None, max_length=3_000_000)
+
+    @field_validator("image_data_url")
+    @classmethod
+    def valid_chat_image_data_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _IMAGE_DATA_URL_RE.match(value):
+            raise ValueError("图片数据格式无效，仅支持 png/jpeg/webp 的 base64 data URL。")
+        return value
+
+
+class ChatAttachmentStored(BaseModel):
+    page_num: int
+    quote_text: str = ""
+    bbox: Area | None = None
+    seq_id: str | None = None
+    image_thumb_data_url: str | None = None
+
+
+class ChatMessageItem(BaseModel):
+    id: str
+    session_id: str
+    paper_id: str
+    role: ChatMessageRole
+    content: str
+    attachments: list[ChatAttachmentStored] = Field(default_factory=list)
+    model: str | None = None
+    created_at: str
+
+
+class ChatSessionSummary(BaseModel):
+    id: str
+    paper_id: str
+    title: str
+    message_count: int = 0
+    has_compaction: bool = False
+    created_at: str
+    updated_at: str
+
+
+class ChatSessionDetail(BaseModel):
+    session: ChatSessionSummary
+    messages: list[ChatMessageItem] = Field(default_factory=list)
+    context_mode: ChatContextMode = "full"
+    paper_char_count: int = 0
+
+
+class ChatSessionCreate(StrictRequest):
+    title: str = Field(default="", max_length=120)
+
+
+class ChatSendRequest(ModelOptions):
+    content: str = Field(default="", max_length=4000)
+    attachments: list[ChatAttachmentInput] = Field(default_factory=list, max_length=3)
+    current_page: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def require_content_or_attachment(self) -> ChatSendRequest:
+        if not self.content.strip() and not self.attachments:
+            raise ValueError("请输入问题或附带圈选内容。")
+        return self
+
+
+class ChatCompactRequest(ModelOptions):
+    pass
+
+
+class ChatCompactResponse(BaseModel):
+    session: ChatSessionSummary
+    summary_message: ChatMessageItem
+    compacted_count: int
+
+

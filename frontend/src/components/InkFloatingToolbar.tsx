@@ -538,7 +538,7 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
               title={
                 isScrollOnly
                   ? '圈问（点击自动退出纯滑并启用套索）'
-                  : '套索圈选：将论文与手写笔迹一起问 AI、OCR 或记入笔记'
+                  : '套索圈选：直接把论文区域与手写笔迹带入 AI 对话或记入笔记'
               }
             >
               <Lasso size={15} />

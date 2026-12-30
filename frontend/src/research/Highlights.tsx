@@ -31,8 +31,8 @@ interface PdfHighlightOverlayProps {
   highlights: HighlightItem[];
   pulsingHighlightId: string | null;
   selectedHighlightId: string | null;
-  previewRect: Box | null;
-  previewColor: HighlightColor;
+  previewRect?: Box | null;
+  previewColor?: HighlightColor;
   interactive: boolean;
   onSelectHighlight: (highlight: HighlightItem, anchorRect: DOMRect) => void;
 }
@@ -41,8 +41,8 @@ export const PdfHighlightOverlay: React.FC<PdfHighlightOverlayProps> = ({
   highlights,
   pulsingHighlightId,
   selectedHighlightId,
-  previewRect,
-  previewColor,
+  previewRect = null,
+  previewColor = 'yellow',
   interactive,
   onSelectHighlight,
 }) => {

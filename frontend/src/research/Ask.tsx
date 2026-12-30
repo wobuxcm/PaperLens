@@ -28,12 +28,13 @@ import {
 import type { PaperTools } from './ResearchTools';
 import {
   Busy,
-  DEFAULT_DOCK_STORAGE_KEY,
+  DEFAULT_FLOAT_STORAGE_KEY,
   Dialog,
   ErrorLine,
+  FLOAT_MIN_VIEWPORT_WIDTH,
   ModelHint,
-  loadDockPrefs,
-  type DockMode,
+  loadFloatPrefs,
+  type FloatMode,
 } from './Shared';
 import { renderMarkdownNodes } from '../utils/markdown';
 import { VoiceInputButton } from '../components/VoiceInputButton';
@@ -117,15 +118,18 @@ export function Ask({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
-  const [dockMode, setDockMode] = useState<DockMode>(() => loadDockPrefs(DEFAULT_DOCK_STORAGE_KEY, true).mode);
-  const isDocked = dockMode === 'docked';
+  const [floatMode, setFloatMode] = useState<FloatMode>(() => {
+    const narrow = typeof window !== 'undefined' && window.innerWidth < FLOAT_MIN_VIEWPORT_WIDTH;
+    return narrow ? 'modal' : loadFloatPrefs(DEFAULT_FLOAT_STORAGE_KEY, true).mode;
+  });
+  const isFloating = floatMode === 'floating';
 
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(() => target.historyId ?? null);
   const [followUpBase, setFollowUpBase] = useState<AskHistoryItem | null>(null);
   const [detachedFromTarget, setDetachedFromTarget] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'page'>('all');
   const [historyOpen, setHistoryOpen] = useState(() => (
-    !isDocked && isDesktopViewport() && (Boolean(target.historyId) || askHistory.length > 0)
+    !isFloating && isDesktopViewport() && (Boolean(target.historyId) || askHistory.length > 0)
   ));
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -160,19 +164,19 @@ export function Ask({
     setConfirmClear(false);
     if (target.historyId) {
       setSelectedHistoryId(target.historyId);
-      if (!isDocked && isDesktopViewport() && !userToggledHistoryRef.current) {
+      if (!isFloating && isDesktopViewport() && !userToggledHistoryRef.current) {
         setHistoryOpen(true);
-      } else if (isDocked) {
+      } else if (isFloating) {
         setHistoryOpen(false);
       }
     } else {
       setSelectedHistoryId(null);
     }
-  }, [target, auth, page, isDocked]);
+  }, [target, auth, page, isFloating]);
 
   useEffect(() => {
     if (
-      !isDocked &&
+      !isFloating &&
       !userToggledHistoryRef.current &&
       !hasAutoOpenedDesktopHistoryRef.current &&
       isDesktopViewport() &&
@@ -182,7 +186,7 @@ export function Ask({
       hasAutoOpenedDesktopHistoryRef.current = true;
       setHistoryOpen(true);
     }
-  }, [askHistory.length, initialHasDraftContext, isDocked, target.historyId]);
+  }, [askHistory.length, initialHasDraftContext, isFloating, target.historyId]);
 
   const activeItem = useMemo(
     () => (selectedHistoryId ? askHistory.find(item => item.id === selectedHistoryId) ?? null : null),
@@ -231,9 +235,9 @@ export function Ask({
     setHistoryOpen(prev => !prev);
   };
 
-  const handleDockModeChange = (nextMode: DockMode) => {
-    setDockMode(nextMode);
-    if (nextMode === 'docked') {
+  const handleFloatModeChange = (nextMode: FloatMode) => {
+    setFloatMode(nextMode);
+    if (nextMode === 'floating') {
       setHistoryOpen(false);
     } else if (isDesktopViewport() && askHistory.length > 0 && !userToggledHistoryRef.current) {
       hasAutoOpenedDesktopHistoryRef.current = true;
@@ -253,7 +257,7 @@ export function Ask({
     setResponse(null);
     setAsked('');
     resetInteractionFlags();
-    if (isDocked) {
+    if (isFloating) {
       setHistoryOpen(false);
     }
   };
@@ -263,7 +267,7 @@ export function Ask({
     setFollowUpBase(null);
     setDetachedFromTarget(false);
     resetInteractionFlags();
-    if (isDocked || !isDesktopViewport()) {
+    if (isFloating || !isDesktopViewport()) {
       userToggledHistoryRef.current = true;
       setHistoryOpen(false);
     }
@@ -322,7 +326,7 @@ export function Ask({
         onAskHistoryCreated?.(res.history_item);
         setSelectedHistoryId(res.history_item.id);
         setFollowUpBase(null);
-        if (!isDocked && isDesktopViewport() && !userToggledHistoryRef.current) {
+        if (!isFloating && isDesktopViewport() && !userToggledHistoryRef.current) {
           setHistoryOpen(true);
         }
       }
@@ -446,11 +450,11 @@ export function Ask({
       preventClose={saving || Boolean(deletingId) || clearing}
       size={`ask ${historyOpen ? 'ask-with-history' : ''}`}
       actions={headerActions}
-      dockable
-      defaultDocked
-      onDockModeChange={handleDockModeChange}
+      floatable
+      defaultFloating
+      onFloatModeChange={handleFloatModeChange}
     >
-      <div className={`pl-ask-layout ${historyOpen ? 'with-history' : ''} ${isDocked ? 'is-docked' : ''}`.trim()}>
+      <div className={`pl-ask-layout ${historyOpen ? 'with-history' : ''} ${isFloating ? 'is-floating' : ''}`.trim()}>
         {historyOpen && (
           <aside className="pl-ask-history" aria-label="问答历史记录">
             <div className="pl-ask-history-head">

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MessageCircleQuestion, ScanLine, StickyNote, X } from 'lucide-react';
+import { MessageCircleQuestion, StickyNote, X } from 'lucide-react';
 import type {
   Box,
   InkLayer,
@@ -1053,9 +1053,10 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
               type="button"
               className="pl-ink-lasso-btn is-primary"
               onClick={() => handleLassoAction('ask')}
+              title="将圈选区域（含手写笔迹）直接带入论文 AI 对话"
             >
               <MessageCircleQuestion size={14} />
-              <span>问 AI（含手写图）</span>
+              <span>问 AI（带入对话）</span>
             </button>
             <button
               type="button"
@@ -1063,15 +1064,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
               onClick={() => handleLassoAction('quicknote')}
             >
               <StickyNote size={14} />
-              <span>速记 / 记笔记</span>
-            </button>
-            <button
-              type="button"
-              className="pl-ink-lasso-btn"
-              onClick={() => handleLassoAction('recognition')}
-            >
-              <ScanLine size={14} />
-              <span>框选解析 / OCR</span>
+              <span>记笔记</span>
             </button>
             <button
               type="button"

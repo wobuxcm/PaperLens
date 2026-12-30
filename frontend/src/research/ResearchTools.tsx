@@ -1,13 +1,13 @@
 import type { PaperSummary } from '../types/paper';
 import type { AskHistoryItem, GlobalSearchHit, Jump, ModelConfig, Panel, SaveCard, ToolTarget } from './api';
-import { Ask } from './Ask';
+import { PaperChat } from './PaperChat';
 import { Vocabulary } from './Vocabulary';
 import { Compare } from './Compare';
 import { Recognition } from './Recognition';
 import { SeminarBrief } from './SeminarBrief';
 import { GlobalSearch } from './GlobalSearch';
 
-export function isDockableToolPanel(panel: Panel): boolean {
+export function isFloatingToolPanel(panel: Panel): boolean {
   return panel === 'ask' || panel === 'recognition';
 }
 
@@ -17,6 +17,7 @@ export interface ToolProps {
   papers: PaperSummary[];
   page: number;
   auth: ModelConfig | null;
+  availableModels?: string[];
   onSettings: () => void;
   onClose: () => void;
   jump: Jump;
@@ -43,7 +44,7 @@ export default function ResearchTools(props: ToolProps) {
   if (panel === 'vocabulary') return <Vocabulary {...props}/>;
   if (panel === 'compare') return <Compare {...props}/>;
   if (!props.paper) return null;
-  if (panel === 'ask') return <Ask {...props} paper={props.paper}/>;
+  if (panel === 'ask') return <PaperChat {...props} paper={props.paper}/>;
   if (panel === 'seminar') {
     return (
       <SeminarBrief

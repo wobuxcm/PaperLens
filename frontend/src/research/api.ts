@@ -11,6 +11,8 @@ export interface ToolTarget {
   box?: Box;
   annotatedImageUrl?: string;
   historyId?: string;
+  attachmentNonce?: number;
+  initialPrompt?: string;
 }
 export type Jump = (paperId: string, page: number, seqId?: string, blockId?: string) => void;
 export type SaveCard = (page: number, thought: string, source: string, method?: boolean) => Promise<boolean>;
@@ -64,6 +66,80 @@ export interface Answer {
   model: string | null;
   history_item?: AskHistoryItem | null;
 }
+
+export type ChatMessageRole = 'user' | 'assistant' | 'summary';
+export type ChatContextMode = 'full' | 'focused';
+
+export interface ChatAttachmentDraft {
+  id: string;
+  page_num: number;
+  quote_text: string;
+  bbox?: Box | null;
+  seq_id?: string | null;
+  image_data_url?: string | null;
+  preview_url?: string | null;
+}
+
+export interface ChatAttachmentStored {
+  page_num: number;
+  quote_text: string;
+  bbox: Box | null;
+  seq_id: string | null;
+  image_thumb_data_url: string | null;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  session_id: string;
+  paper_id: string;
+  role: ChatMessageRole;
+  content: string;
+  attachments: ChatAttachmentStored[];
+  model: string | null;
+  created_at: string;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  paper_id: string;
+  title: string;
+  message_count: number;
+  has_compaction: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatSessionDetail {
+  session: ChatSessionSummary;
+  messages: ChatMessageItem[];
+  context_mode: ChatContextMode;
+  paper_char_count: number;
+}
+
+export interface ChatCompactResponse {
+  session: ChatSessionSummary;
+  summary_message: ChatMessageItem;
+  compacted_count: number;
+}
+
+export type ChatStreamEvent =
+  | {
+      type: 'meta';
+      user_message: ChatMessageItem;
+      session: ChatSessionSummary;
+      context_mode: ChatContextMode;
+      paper_char_count: number;
+      model: string;
+      notice?: string | null;
+    }
+  | { type: 'notice'; message: string }
+  | { type: 'delta'; delta: string }
+  | {
+      type: 'done';
+      assistant_message: ChatMessageItem;
+      session: ChatSessionSummary;
+    }
+  | { type: 'error'; message: string };
 export type Dimension = 'method' | 'metrics' | 'limitations';
 export type Cell = { text: string; source: Evidence | null };
 export type CompareRow = { paper_id: string; title: string } & Record<Dimension, Cell>;
@@ -211,6 +287,122 @@ export const deleteAskHistoryItem = (id: string, entryId: string) =>
   requestJson<{ ok: boolean }>(base(id) + '/ask-history/' + encodeURIComponent(entryId), { method: 'DELETE' });
 export const clearAskHistory = (id: string) =>
   requestJson<{ ok: boolean }>(base(id) + '/ask-history', { method: 'DELETE' });
+
+export const listChatSessions = (paperId: string) =>
+  requestJson<ChatSessionSummary[]>(base(paperId) + '/chat/sessions');
+
+export const createChatSession = (paperId: string, title = '') =>
+  json<ChatSessionSummary>(base(paperId) + '/chat/sessions', { title }, 'POST');
+
+export const getChatSession = (paperId: string, sessionId: string) =>
+  requestJson<ChatSessionDetail>(
+    base(paperId) + '/chat/sessions/' + encodeURIComponent(sessionId),
+  );
+
+export const deleteChatSession = (paperId: string, sessionId: string) =>
+  requestJson<{ ok: boolean }>(
+    base(paperId) + '/chat/sessions/' + encodeURIComponent(sessionId),
+    { method: 'DELETE' },
+  );
+
+export const compactChatSession = (
+  paperId: string,
+  sessionId: string,
+  config: ModelConfig,
+) =>
+  json<ChatCompactResponse>(
+    base(paperId) + '/chat/sessions/' + encodeURIComponent(sessionId) + '/compact',
+    config,
+    'POST',
+  );
+
+export async function streamChatMessage(
+  paperId: string,
+  sessionId: string,
+  payload: ModelConfig & {
+    content: string;
+    attachments: Array<{
+      page_num: number;
+      quote_text: string;
+      bbox?: Box | null;
+      seq_id?: string | null;
+      image_data_url?: string | null;
+    }>;
+    current_page: number;
+  },
+  onEvent: (event: ChatStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const url = `${base(paperId)}/chat/sessions/${encodeURIComponent(sessionId)}/messages/stream`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!response.ok) {
+    let detail = `请求失败 (HTTP ${response.status})`;
+    try {
+      const errBody: unknown = await response.json();
+      if (
+        typeof errBody === 'object' &&
+        errBody !== null &&
+        'detail' in errBody &&
+        typeof (errBody as { detail: unknown }).detail === 'string'
+      ) {
+        detail = (errBody as { detail: string }).detail;
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    throw new Error(detail);
+  }
+
+  if (!response.body) {
+    throw new Error('浏览器不支持流式读取响应。');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const emitLine = (rawLine: string): void => {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith('data:')) {
+      return;
+    }
+    const jsonPart = trimmed.slice(5).trim();
+    if (!jsonPart || jsonPart === '[DONE]') {
+      return;
+    }
+    try {
+      const parsed: unknown = JSON.parse(jsonPart);
+      if (typeof parsed === 'object' && parsed !== null && 'type' in parsed) {
+        onEvent(parsed as ChatStreamEvent);
+      }
+    } catch {
+      // Ignore partial or malformed SSE line
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      emitLine(line);
+    }
+  }
+  if (buffer.trim()) {
+    emitLine(buffer);
+  }
+}
 export const compare = (ids: string[], config: ModelConfig | null) =>
   json<Comparison>('/api/compare', { paper_ids: ids, use_ai: Boolean(config), ...config });
 export const languages = () => requestJson<string[]>('/api/recognition/languages');

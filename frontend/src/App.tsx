@@ -25,7 +25,6 @@ import {
 } from './api/client';
 import {
   bulkDeleteInkStrokes,
-  createHighlight,
   createInkStrokes,
   deleteAskHistoryItem,
   deleteHighlight,
@@ -38,7 +37,6 @@ import {
   recognize,
   type AskHistoryItem,
   type GlobalSearchHit,
-  type HighlightCreateInput,
   type HighlightItem,
   type HighlightPatchInput,
   type InkLayer,
@@ -2624,27 +2622,6 @@ export const App: React.FC = () => {
     setPinnedDockOpen(false);
   }, []);
 
-  const handleCreateHighlight = useCallback(
-    async (input: HighlightCreateInput): Promise<HighlightItem | null> => {
-      if (!activePaper) {
-        return null;
-      }
-      const paperId = activePaper.id;
-      try {
-        const created = await createHighlight(paperId, input);
-        if (activeNoteId.current === paperId) {
-          setHighlights((prev) => [...prev, created]);
-        }
-        return created;
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : '保存荧光高亮失败';
-        notify('error', '保存荧光高亮失败', msg);
-        return null;
-      }
-    },
-    [activePaper, notify],
-  );
-
   const handleUpdateHighlight = useCallback(
     async (hlId: string, patch: HighlightPatchInput): Promise<HighlightItem | null> => {
       if (!activePaper) {
@@ -3206,17 +3183,30 @@ export const App: React.FC = () => {
         ] };
       }
     }
+    if (next.panel === 'ask' && (next.box || next.annotatedImageUrl || next.draft?.sourceText)) {
+      next = { ...next, attachmentNonce: next.attachmentNonce ?? Date.now() };
+    }
     setTool(next);
   };
 
   const askEquation = (equation: EquationRefItem) => {
-    openTool({ panel:'ask', draft: { x:0, y:0, pageNum:equation.page_num,
-      sourceText:equation.text, equation, blockId:equation.block_id ?? undefined,
-      seqId:sentences.find(s => s.block_id === equation.block_id)?.seq_id } });
+    openTool({
+      panel: 'ask',
+      attachmentNonce: Date.now(),
+      draft: {
+        x: 0,
+        y: 0,
+        pageNum: equation.page_num,
+        sourceText: equation.text,
+        equation,
+        blockId: equation.block_id ?? undefined,
+        seqId: sentences.find(s => s.block_id === equation.block_id)?.seq_id,
+      },
+    });
   };
 
   const askSentenceDraft = (draft: QuickNoteDraft) => {
-    openTool({ panel: 'ask', draft });
+    openTool({ panel: 'ask', draft, attachmentNonce: Date.now() });
   };
 
   const handleOpenAskHistoryItem = (item: AskHistoryItem): void => {
@@ -3356,6 +3346,7 @@ export const App: React.FC = () => {
         panel: 'ask',
         box: payload.bbox,
         annotatedImageUrl: payload.annotatedImageUrl ?? undefined,
+        attachmentNonce: Date.now(),
         draft: {
           x: 0,
           y: 0,
@@ -3367,13 +3358,15 @@ export const App: React.FC = () => {
     }
 
     openTool({
-      panel: 'recognition',
+      panel: 'ask',
       box: payload.bbox,
+      annotatedImageUrl: payload.annotatedImageUrl ?? undefined,
+      attachmentNonce: Date.now(),
       draft: {
         x: 0,
         y: 0,
         pageNum: payload.pageNum,
-        sourceText: '',
+        sourceText: resolvedText,
       },
     });
   };
@@ -3382,11 +3375,13 @@ export const App: React.FC = () => {
     openTool({
       panel: 'ask',
       annotatedImageUrl: dataUrl,
+      attachmentNonce: Date.now(),
+      initialPrompt: '请识别我在草稿纸上的手写公式/推导过程，转为标准 LaTeX 并解释关键步骤。',
       draft: {
         x: 0,
         y: 0,
         pageNum,
-        sourceText: '请识别我在草稿纸上的手写公式/推导过程，转为标准 LaTeX 并解释关键步骤。',
+        sourceText: '',
       },
     });
   };
@@ -3432,15 +3427,15 @@ export const App: React.FC = () => {
     });
   };
 
-  const isToolDockable =
+  const isFloatingTool =
     tool !== null && (tool.panel === 'ask' || tool.panel === 'recognition');
 
   const jumpFromTool: Jump = (paperId, pageNum, seqId, blockId) => {
-    const keepDocked =
-      isToolDockable &&
+    const keepFloating =
+      isFloatingTool &&
       activePaper?.id === paperId &&
-      (typeof window === 'undefined' || window.innerWidth > 960);
-    if (!keepDocked) {
+      (typeof window === 'undefined' || window.innerWidth >= 820);
+    if (!keepFloating) {
       setTool(null);
     }
     closeSidebarOnMobile();
@@ -3522,6 +3517,7 @@ export const App: React.FC = () => {
         activeView={activeView}
         sidebarOpen={sidebarOpen}
         notesOpen={notesOpen}
+        chatOpen={tool?.panel === 'ask'}
         currentPageNum={activePaper ? currentPageNum : undefined}
         searchOpen={searchOpen}
         onToggleSearch={() => setSearchOpen((prev) => !prev)}
@@ -3531,15 +3527,10 @@ export const App: React.FC = () => {
         symbolsOpen={symbolsOpen}
         onToggleSymbols={() => setSymbolsOpen((prev) => !prev)}
         onToggleSidebar={handleToggleSidebar}
-        onToggleNotes={() => {
-          if (isToolDockable) {
-            setTool(null);
-            setNotesOpen(true);
-            return;
-          }
-          setNotesOpen((prev) => !prev);
-        }}
-        onAsk={() => openTool({ panel: 'ask' })}
+        onToggleNotes={() => setNotesOpen((prev) => !prev)}
+        onAsk={() =>
+          setTool((prev) => (prev?.panel === 'ask' ? null : { panel: 'ask' }))
+        }
         onRecognize={() => openTool({ panel: 'recognition' })}
         onOpenSeminarBrief={() => openTool({ panel: 'seminar' })}
         onOpenDigest={handleOpenDigestCard}
@@ -3629,7 +3620,6 @@ export const App: React.FC = () => {
                 onDeleteAskHistoryItem={handleDeleteAskHistoryFromAnchor}
                 highlights={highlights}
                 focusedHighlight={focusedHighlight}
-                onCreateHighlight={handleCreateHighlight}
                 onUpdateHighlight={handleUpdateHighlight}
                 onDeleteHighlight={handleDeleteHighlight}
                 onAppendHighlightToNote={handleAppendHighlightToNote}
@@ -3692,7 +3682,6 @@ export const App: React.FC = () => {
                 onOpenAskHistoryItem={handleOpenAskHistoryItem}
                 onDeleteAskHistoryItem={handleDeleteAskHistoryFromAnchor}
                 focusedHighlight={focusedHighlight}
-                onCreateHighlight={handleCreateHighlight}
                 onUpdateHighlight={handleUpdateHighlight}
                 onDeleteHighlight={handleDeleteHighlight}
                 onAppendHighlightToNote={handleAppendHighlightToNote}
@@ -3792,7 +3781,7 @@ export const App: React.FC = () => {
           )}
         </section>
 
-        {notesOpen && !isToolDockable && (
+        {notesOpen && (
           <NotesPanel
             key={activePaper?.id ?? 'empty'}
             paper={activePaper}
@@ -3828,29 +3817,6 @@ export const App: React.FC = () => {
             isExportingArchive={isExportingArchive}
             voiceAuth={buildAiNoteAuthPayload()}
           />
-        )}
-
-        {tool && isToolDockable && (
-          <React.Suspense fallback={<aside className="pl-dock-panel pl-dock-loading">正在加载研读工具…</aside>}>
-            <ResearchTools target={tool} paper={activePaper} papers={papers} page={currentPageNum}
-              auth={buildAiNoteAuthPayload()} onClose={() => setTool(null)}
-              onSettings={() => { setTool(null); setApiSettingsModalOpen(true); }}
-              jump={jumpFromTool} onJumpToGlobalHit={handleJumpToGlobalHit} saveCard={saveResearchCard} onMastered={refreshMastered}
-              flushWords={flushWords} refreshPaper={async () => {
-                if (activePaper) await fetchPaperDetail(activePaper.id, true);
-              }}
-              pinnedFigureLabels={pinnedItems.map((item) => item.displayLabel)}
-              highlightCount={highlights.length}
-              hasNotes={noteContent.trim().length > 0}
-              askHistory={askHistory}
-              onAskHistoryCreated={handleAskHistoryCreated}
-              onAskHistoryDeleted={handleAskHistoryDeleted}
-              onAskHistoryCleared={handleAskHistoryCleared}
-              onAppendToNotes={(markdown) => {
-                setNotesOpen(true);
-                void appendNoteMarkdown(markdown, '组会汇报讲稿已追加到本篇笔记');
-              }}/>
-          </React.Suspense>
         )}
       </main>
 
@@ -3981,10 +3947,18 @@ export const App: React.FC = () => {
             notify('success', '已保存分组、标签和阅读状态');
           }}/>
       )}
-      {tool && !isToolDockable && (
-        <React.Suspense fallback={<div className="modal-backdrop">正在加载研读工具…</div>}>
+      {tool && (
+        <React.Suspense
+          fallback={
+            isFloatingTool
+              ? <aside className="pl-float-window pl-float-loading">正在加载研读工具…</aside>
+              : <div className="modal-backdrop">正在加载研读工具…</div>
+          }
+        >
           <ResearchTools target={tool} paper={activePaper} papers={papers} page={currentPageNum}
-            auth={buildAiNoteAuthPayload()} onClose={() => setTool(null)}
+            auth={buildAiNoteAuthPayload()}
+            availableModels={llmStatus?.available_models ?? []}
+            onClose={() => setTool(null)}
             onSettings={() => { setTool(null); setApiSettingsModalOpen(true); }}
             jump={jumpFromTool} onJumpToGlobalHit={handleJumpToGlobalHit} saveCard={saveResearchCard} onMastered={refreshMastered}
             flushWords={flushWords} refreshPaper={async () => {

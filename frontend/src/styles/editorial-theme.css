@@ -5198,7 +5198,7 @@ html[data-theme='dark'] .digest-retry-btn:hover:not(:disabled) {
   width: 100%;
 }
 
-.pl-dock-loading {
+.pl-float-loading {
   align-items: center;
   justify-content: center;
   color: var(--ink-muted);

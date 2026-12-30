@@ -146,7 +146,7 @@ export function Recognition({ paper, page: current, target, auth, onClose, onSet
   };
   return <Dialog title="高级解析" icon={<ScanLine size={19}/>} size="wide"
     description="扫描页、复杂公式与跨栏表格 · 校对后才追加，不覆盖原文或已有译文"
-    dockable defaultDocked
+    floatable defaultFloating
     onClose={() => { if (confirm()) onClose(); }} preventClose={Boolean(busy)}>
     <div className="pl-body pl-visual">
       <section className="pl-original">

@@ -23,7 +23,7 @@ export const EmptyPaperWorkspace: React.FC<EmptyPaperWorkspaceProps> = ({
           </div>
           <h1 className="hero-title">专注每一篇英文学术论文的深度精读</h1>
           <p className="hero-subtitle">
-            聚焦两大主力视图：<strong>双语对照</strong> 与 <strong>原版 PDF</strong>。支持逐段精准联动译文、单句词典直注、4 色荧光高亮、手写墨迹与套索圈问、推公式草稿纸、30 秒速览卡及 Markdown 精读归档。
+            聚焦两大主力视图：<strong>双语对照</strong> 与 <strong>原版 PDF</strong>。支持逐段精准联动译文、单句词典直注、钢笔/荧光笔手写批注与套索圈问、推公式草稿纸、30 秒速览卡及 Markdown 精读归档。
           </p>
 
           <div className="hero-cta-row">
@@ -55,7 +55,7 @@ export const EmptyPaperWorkspace: React.FC<EmptyPaperWorkspaceProps> = ({
                 <FileSearch size={18} />
               </div>
               <h3>原版 PDF 精读</h3>
-              <p>高清原版页面渲染、图表/公式/引文速览与悬浮钉图、4 色荧光高亮及右键/长按速记卡片。</p>
+              <p>高清原版页面渲染、图表/公式/引文速览与悬浮钉图、手写钢笔/荧光笔批注及右键/长按速记卡片。</p>
             </div>
             <div className="hero-mode-card">
               <div className="hero-mode-icon slate">

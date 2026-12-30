@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.api.routes import _get_db, _get_settings, _resolve_api_config
@@ -14,7 +14,10 @@ from app.parser.references import (
     extract_paper_outline, extract_paper_references, render_page_crop_png,
 )
 from app.research_models import (
-    Answer, AskHistoryItem, AskRequest, CompareRequest, CompareResponse,
+    Answer, AskHistoryItem, AskRequest,
+    ChatCompactRequest, ChatCompactResponse, ChatSendRequest,
+    ChatSessionCreate, ChatSessionDetail, ChatSessionSummary,
+    CompareRequest, CompareResponse,
     GlobalSearchResponse, GlobalSearchScope,
     HighlightCreate, HighlightItem, HighlightPatch,
     InkBulkDeleteResponse, InkLayer, InkStrokeBatchCreate,
@@ -31,6 +34,14 @@ from app.schemas import ApiConfig, OkResponse, PageSize, PaperSummary
 from app.services.archive_export import build_paper_archive_markdown
 from app.services.digest import build_paper_digest
 from app.services.ingest import ensure_page_sizes
+from app.services.paper_chat import (
+    FULL_PAPER_CHAR_LIMIT,
+    build_paper_context,
+    compact_chat_history,
+    resolve_chat_model,
+    select_active_history,
+    stream_paper_chat_reply,
+)
 from app.services.reading_assistant import (
     ResearchModelError, answer_question, compare_papers, generate_seminar_brief,
 )
@@ -167,6 +178,253 @@ def clear_ask_history(request: Request, paper_id: str) -> OkResponse:
     _paper(db, paper_id)
     research.clear_ask_history(db, paper_id)
     return OkResponse()
+
+
+def _sse_event(payload: dict[str, object]) -> str:
+    import json as _json
+    return f"data: {_json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.get("/papers/{paper_id}/chat/sessions")
+def list_paper_chat_sessions(request: Request, paper_id: str) -> list[ChatSessionSummary]:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    return research.list_chat_sessions(db, paper_id)
+
+
+@router.post("/papers/{paper_id}/chat/sessions")
+def create_paper_chat_session(
+    request: Request, paper_id: str, body: ChatSessionCreate | None = None
+) -> ChatSessionSummary:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    return research.create_chat_session(db, paper_id, title=body.title if body else "")
+
+
+@router.get("/papers/{paper_id}/chat/sessions/{session_id}")
+def get_paper_chat_session(
+    request: Request, paper_id: str, session_id: str
+) -> ChatSessionDetail:
+    db = _get_db(request)
+    paper = _paper(db, paper_id)
+    record = research.get_chat_session_record(db, paper_id, session_id)
+    if record is None:
+        raise HTTPException(404, "对话会话不存在。")
+    summary, messages, _, _ = record
+    sentences = db.body_sentences(paper_id)
+    total_chars = sum(len(s.source_text or "") for s in sentences)
+    context_mode = "full" if total_chars <= FULL_PAPER_CHAR_LIMIT else "focused"
+    return ChatSessionDetail(
+        session=summary,
+        messages=messages,
+        context_mode=context_mode,
+        paper_char_count=total_chars,
+    )
+
+
+@router.delete("/papers/{paper_id}/chat/sessions/{session_id}")
+def delete_paper_chat_session(
+    request: Request, paper_id: str, session_id: str
+) -> OkResponse:
+    db = _get_db(request)
+    _paper(db, paper_id)
+    if not research.delete_chat_session(db, paper_id, session_id):
+        raise HTTPException(404, "对话会话不存在。")
+    return OkResponse()
+
+
+@router.post("/papers/{paper_id}/chat/sessions/{session_id}/compact")
+async def compact_paper_chat_session(
+    request: Request, paper_id: str, session_id: str, body: ChatCompactRequest
+) -> ChatCompactResponse:
+    db = _get_db(request)
+    paper = await run_in_threadpool(_paper, db, paper_id)
+    record = await run_in_threadpool(research.get_chat_session_record, db, paper_id, session_id)
+    if record is None:
+        raise HTTPException(404, "对话会话不存在。")
+    _, messages, prior_summary, compacted_until_msg_id = record
+    active_messages = select_active_history(messages, compacted_until_msg_id)
+    if len(active_messages) < 2:
+        raise HTTPException(400, "当前会话轮次较少，至少需要 1 轮完整问答后再压缩。")
+    model = _model(request, body)
+    try:
+        summary_text = await compact_chat_history(
+            paper=paper,
+            prior_summary=prior_summary,
+            active_messages=active_messages,
+            config=model,
+        )
+        until_id = active_messages[-1].id
+        updated_session, summary_msg = await run_in_threadpool(
+            research.save_chat_compaction,
+            db,
+            paper_id=paper_id,
+            session_id=session_id,
+            summary_text=summary_text,
+            until_msg_id=until_id,
+            model=model.model,
+        )
+        return ChatCompactResponse(
+            session=updated_session,
+            summary_message=summary_msg,
+            compacted_count=len(active_messages),
+        )
+    except ResearchModelError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/papers/{paper_id}/chat/sessions/{session_id}/messages/stream")
+async def stream_paper_chat_message(
+    request: Request, paper_id: str, session_id: str, body: ChatSendRequest
+) -> StreamingResponse:
+    import base64 as _b64
+
+    db = _get_db(request)
+    paper = await run_in_threadpool(_paper, db, paper_id)
+    record = await run_in_threadpool(research.get_chat_session_record, db, paper_id, session_id)
+    if record is None:
+        raise HTTPException(404, "对话会话不存在。")
+    _, history_messages, compacted_summary, compacted_until_msg_id = record
+
+    for att in body.attachments:
+        if att.page_num > paper.page_count:
+            raise HTTPException(400, f"附件页码 P.{att.page_num} 超出论文总页数。")
+
+    base_model = _model(request, body)
+    server_cfg = load_server_llm_config(_get_settings(request).env_file)
+
+    # Resolve full-res images for attachments (client annotated image or server PDF crop)
+    resolved_images: list[str] = []
+    rendered_for_storage: list[str | None] = []
+    pdf_path: Path | None = None
+    if any(not att.image_data_url and att.bbox is not None for att in body.attachments):
+        paper_rec = await run_in_threadpool(db.get_paper_record, paper_id)
+        if paper_rec and Path(paper_rec["file_path"]).is_file():
+            pdf_path = Path(paper_rec["file_path"])
+
+    for att in body.attachments:
+        if att.image_data_url:
+            resolved_images.append(att.image_data_url)
+            rendered_for_storage.append(None)
+        elif att.bbox is not None and pdf_path is not None:
+            png_bytes = await run_in_threadpool(
+                render_page_crop_png, pdf_path, att.page_num, *att.bbox, dpi=200
+            )
+            data_url = f"data:image/png;base64,{_b64.b64encode(png_bytes).decode('ascii')}"
+            resolved_images.append(data_url)
+            rendered_for_storage.append(data_url)
+        else:
+            rendered_for_storage.append(None)
+
+    active_model, route_notice = resolve_chat_model(
+        base_model,
+        server_cfg.available_models if body.use_server_default else [],
+        has_images=bool(resolved_images),
+    )
+
+    sentences = await run_in_threadpool(db.body_sentences, paper_id)
+    focus_pages = [body.current_page] + [att.page_num for att in body.attachments]
+    query_for_focus = " ".join([body.content] + [att.quote_text for att in body.attachments])
+    paper_context, context_mode, paper_char_count = build_paper_context(
+        paper, sentences, focus_pages=focus_pages, query=query_for_focus
+    )
+
+    user_msg, updated_session = await run_in_threadpool(
+        research.append_chat_message,
+        db,
+        paper_id=paper_id,
+        session_id=session_id,
+        role="user",
+        content=body.content,
+        attachments=body.attachments,
+        rendered_images=rendered_for_storage,
+        model=None,
+        auto_title=True,
+    )
+
+    async def event_stream():
+        yield _sse_event(
+            {
+                "type": "meta",
+                "user_message": user_msg.model_dump(),
+                "session": updated_session.model_dump(),
+                "context_mode": context_mode,
+                "paper_char_count": paper_char_count,
+                "model": active_model.model,
+                "notice": route_notice,
+            }
+        )
+        chunks: list[str] = []
+        try:
+            async for ev in stream_paper_chat_reply(
+                config=active_model,
+                paper_context=paper_context,
+                compacted_summary=compacted_summary,
+                history_messages=history_messages,
+                compacted_until_msg_id=compacted_until_msg_id,
+                user_content=body.content,
+                current_attachments=body.attachments,
+                current_images=resolved_images,
+            ):
+                if ev["type"] == "notice":
+                    yield _sse_event({"type": "notice", "message": ev["message"]})
+                elif ev["type"] == "delta":
+                    chunks.append(ev["delta"])
+                    yield _sse_event({"type": "delta", "delta": ev["delta"]})
+            full_answer = "".join(chunks).strip()
+            if not full_answer:
+                yield _sse_event({"type": "error", "message": "模型未返回有效回答，请重试。"})
+                return
+            assistant_msg, final_session = await run_in_threadpool(
+                research.append_chat_message,
+                db,
+                paper_id=paper_id,
+                session_id=session_id,
+                role="assistant",
+                content=full_answer,
+                model=active_model.model,
+            )
+            yield _sse_event(
+                {
+                    "type": "done",
+                    "assistant_message": assistant_msg.model_dump(),
+                    "session": final_session.model_dump(),
+                }
+            )
+        except ResearchModelError as exc:
+            partial = "".join(chunks).strip()
+            if partial:
+                assistant_msg, final_session = await run_in_threadpool(
+                    research.append_chat_message,
+                    db,
+                    paper_id=paper_id,
+                    session_id=session_id,
+                    role="assistant",
+                    content=partial + "\n\n*(回复因网络或模型中断而提前结束)*",
+                    model=active_model.model,
+                )
+                yield _sse_event(
+                    {
+                        "type": "done",
+                        "assistant_message": assistant_msg.model_dump(),
+                        "session": final_session.model_dump(),
+                    }
+                )
+            yield _sse_event({"type": "error", "message": str(exc)})
+        except Exception:
+            yield _sse_event({"type": "error", "message": "对话流发生异常，请稍后重试。"})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream; charset=utf-8",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/compare")

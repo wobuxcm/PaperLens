@@ -3,8 +3,6 @@ import { createPortal } from 'react-dom';
 import type {
   AskHistoryItem,
   Box,
-  HighlightColor,
-  HighlightCreateInput,
   HighlightItem,
   HighlightPatchInput,
   InkLayer,
@@ -13,8 +11,6 @@ import type {
 } from '../research/api';
 import { AskAnchorsLayer } from '../research/AskAnchors';
 import {
-  HIGHLIGHT_COLORS,
-  HIGHLIGHT_COLOR_ORDER,
   HighlightPopover,
   PdfHighlightOverlay,
 } from '../research/Highlights';
@@ -25,7 +21,6 @@ import {
   AlertCircle,
   BookOpen,
   Crop,
-  Highlighter,
   Loader2,
   Maximize2,
   Pin,
@@ -91,7 +86,6 @@ interface PdfOverlayViewProps {
   onDeleteAskHistoryItem?: (item: AskHistoryItem) => void;
   highlights?: HighlightItem[];
   focusedHighlight?: { id: string; pageNum: number; nonce: number } | null;
-  onCreateHighlight?: (input: HighlightCreateInput) => Promise<HighlightItem | null>;
   onUpdateHighlight?: (id: string, patch: HighlightPatchInput) => Promise<HighlightItem | null>;
   onDeleteHighlight?: (id: string) => Promise<void>;
   onAppendHighlightToNote?: (highlight: HighlightItem) => void;
@@ -175,8 +169,6 @@ interface PdfPageLayerProps {
   pageHighlights: HighlightItem[];
   pulsingHighlightId: string | null;
   selectedHighlightId: string | null;
-  highlightPreviewRect: Box | null;
-  highlightPreviewColor: HighlightColor;
   highlightInteractive: boolean;
   onSelectHighlight: (highlight: HighlightItem, anchorRect: DOMRect) => void;
   pageAskHistory: AskHistoryItem[];
@@ -218,14 +210,6 @@ function findBlockIdFromTarget(target: EventTarget | null): string | null {
   return hit?.getAttribute('data-pdf-block-id') ?? null;
 }
 
-function getVisiblePageRect(stageEl: HTMLDivElement, stageRect: DOMRect): DOMRect {
-  const cropParent = stageEl.parentElement;
-  if (cropParent && cropParent.classList.contains('pdf-page-crop')) {
-    return cropParent.getBoundingClientRect();
-  }
-  return stageRect;
-}
-
 function squaredDistToBox(
   px: number,
   py: number,
@@ -265,8 +249,6 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
   pageHighlights,
   pulsingHighlightId,
   selectedHighlightId,
-  highlightPreviewRect,
-  highlightPreviewColor,
   highlightInteractive,
   onSelectHighlight,
   pageAskHistory,
@@ -452,8 +434,6 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
               highlights={pageHighlights}
               pulsingHighlightId={pulsingHighlightId}
               selectedHighlightId={selectedHighlightId}
-              previewRect={highlightPreviewRect}
-              previewColor={highlightPreviewColor}
               interactive={highlightInteractive}
               onSelectHighlight={onSelectHighlight}
             />
@@ -552,7 +532,6 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   onDeleteAskHistoryItem,
   highlights,
   focusedHighlight,
-  onCreateHighlight,
   onUpdateHighlight,
   onDeleteHighlight,
   onAppendHighlightToNote,
@@ -625,25 +604,12 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   const [highlightedBlockId, setHighlightedBlockId] = useState<string | null>(null);
   const [refsDrawerOpen, setRefsDrawerOpen] = useState(false);
   const [refsDrawerTab, setRefsDrawerTab] = useState<RefDrawerTab>('figures');
-  const [highlightBrushActive, setHighlightBrushActive] = useState(false);
-  const [highlightColor, setHighlightColor] = useState<HighlightColor>('yellow');
-  const [highlightDrag, setHighlightDrag] = useState<{
-    pageNum: number;
-    startX: number;
-    startY: number;
-    curX: number;
-    curY: number;
-  } | null>(null);
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
   const [activeHighlightAnchor, setActiveHighlightAnchor] = useState<DOMRect | null>(null);
   const [pulsingHighlightId, setPulsingHighlightId] = useState<string | null>(null);
   const [currentVisiblePage, setCurrentVisiblePage] = useState(1);
 
   const hlPulseTimerRef = useRef<number | null>(null);
-  const highlightBrushActiveRef = useRef(highlightBrushActive);
-  highlightBrushActiveRef.current = highlightBrushActive;
-  const highlightDragRef = useRef(highlightDrag);
-  highlightDragRef.current = highlightDrag;
   const fallbackHoldScrolledRef = useRef<boolean>(false);
   const effectiveHoldScrolledRef = hasScrolledDuringHoldRef ?? fallbackHoldScrolledRef;
   const isInkActive = inkTool !== 'off' && inkInputMode !== 'scroll_only';
@@ -879,8 +845,6 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     lastReportedPageRef.current = initPage && initPage >= 1 ? initPage : 1;
     setHighlightedBlockId(null);
     setRefsDrawerOpen(false);
-    setHighlightBrushActive(false);
-    setHighlightDrag(null);
     setActiveHighlightId(null);
     setActiveHighlightAnchor(null);
     setPulsingHighlightId(null);
@@ -1061,17 +1025,13 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     if (!isInkActive) {
       return;
     }
-    if (highlightBrushActiveRef.current) {
-      setHighlightBrushActive(false);
-      setHighlightDrag(null);
-    }
     setActiveHighlightId(null);
     setActiveHighlightAnchor(null);
   }, [isInkActive]);
 
-  // Escape exits active ink tool or highlight brush mode
+  // Escape exits active ink tool
   useEffect(() => {
-    if (!highlightBrushActive && !isInkActive) {
+    if (!isInkActive) {
       return;
     }
     const onEsc = (e: KeyboardEvent): void => {
@@ -1080,23 +1040,18 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
       }
       if (
         document.querySelector(
-          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .quick-note-popover, .pl-ink-lasso-popover',
+          '.modal-backdrop, .search-popover, .research-drawer, .pl-dialog, .pl-float-window, .quick-note-popover, .pl-ink-lasso-popover',
         )
       ) {
         return;
       }
       if (isInkActive) {
         onInkToolChange?.('off');
-        return;
-      }
-      if (highlightBrushActive) {
-        setHighlightBrushActive(false);
-        setHighlightDrag(null);
       }
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [highlightBrushActive, isInkActive, onInkToolChange]);
+  }, [isInkActive, onInkToolChange]);
 
   const activeInkStyle = useMemo(
     () =>
@@ -1257,18 +1212,6 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     [overlayBlocksByPage],
   );
 
-  const handleToggleHighlightBrush = useCallback((): void => {
-    setHighlightBrushActive((prev) => {
-      const next = !prev;
-      if (next) {
-        onInkToolChange?.('off');
-      } else {
-        setHighlightDrag(null);
-      }
-      return next;
-    });
-  }, [onInkToolChange]);
-
   const handlePdfLassoAction = useCallback(
     (action: InkLassoActionType, payload: InkLassoActionPayload): void => {
       if (!onLassoAction) {
@@ -1384,7 +1327,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   );
 
   const longPress = useLongPress({
-    disabled: isInkActive || highlightBrushActive,
+    disabled: isInkActive,
     onTrigger: ({ clientX, clientY, target }) => {
       const draft = resolveQuickNoteAt(target, clientX, clientY);
       if (!draft) {
@@ -1409,96 +1352,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     if (e.button !== 0 || isInteractiveTarget(e.target)) {
       return;
     }
-    if (highlightBrushActiveRef.current) {
-      const stage = e.target instanceof Element ? e.target.closest('.pdf-page-stage') : null;
-      const pageShell = stage?.closest('[data-pdf-page-num]');
-      const pageNum = Number(pageShell?.getAttribute('data-pdf-page-num'));
-      if (stage && Number.isFinite(pageNum) && pageNum >= 1) {
-        e.stopPropagation();
-        e.preventDefault();
-        const rect = stage.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-          const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-          setActiveHighlightId(null);
-          setActiveHighlightAnchor(null);
-          setHighlightDrag({ pageNum, startX: nx, startY: ny, curX: nx, curY: ny });
-        }
-      }
-      return;
-    }
     longPress.start(e);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (isInkActiveRef.current || !highlightBrushActiveRef.current) {
-      return;
-    }
-    const drag = highlightDragRef.current;
-    if (!drag) {
-      return;
-    }
-    const pageEl = pageElsRef.current.get(drag.pageNum);
-    if (!pageEl) {
-      return;
-    }
-    e.stopPropagation();
-    const rect = pageEl.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const visibleRect = getVisiblePageRect(pageEl, rect);
-      const clampedX = Math.max(visibleRect.left, Math.min(visibleRect.right, e.clientX));
-      const clampedY = Math.max(visibleRect.top, Math.min(visibleRect.bottom, e.clientY));
-      const nx = Math.max(0, Math.min(1, (clampedX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (clampedY - rect.top) / rect.height));
-      setHighlightDrag({ ...drag, curX: nx, curY: ny });
-    }
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (isInkActiveRef.current) {
-      return;
-    }
-    if (highlightBrushActiveRef.current && highlightDragRef.current) {
-      e.stopPropagation();
-      const drag = highlightDragRef.current;
-      setHighlightDrag(null);
-      const x0 = Math.min(drag.startX, drag.curX);
-      const y0 = Math.min(drag.startY, drag.curY);
-      const x1 = Math.max(drag.startX, drag.curX);
-      const y1 = Math.max(drag.startY, drag.curY);
-      if (x1 - x0 >= 0.008 && y1 - y0 >= 0.008 && onCreateHighlight) {
-        const box: Box = [x0, y0, x1, y1];
-        const pageEl = pageElsRef.current.get(drag.pageNum);
-        const stageRect = pageEl?.getBoundingClientRect() ?? null;
-        const anchorRect = stageRect
-          ? new DOMRect(
-              stageRect.left + x0 * stageRect.width,
-              stageRect.top + y0 * stageRect.height,
-              (x1 - x0) * stageRect.width,
-              (y1 - y0) * stageRect.height,
-            )
-          : new DOMRect(e.clientX, e.clientY, 1, 1);
-        const { quoteText, blockId } = extractHighlightQuoteAndBlock(drag.pageNum, box);
-        void onCreateHighlight({
-          page_num: drag.pageNum,
-          color: highlightColor,
-          rects: [box],
-          quote_text: quoteText,
-          block_id: blockId,
-        }).then((created) => {
-          if (created) {
-            setActiveHighlightId(created.id);
-            setActiveHighlightAnchor(anchorRect);
-          }
-        });
-      }
-    }
-  };
-
-  const handlePointerCancel = (): void => {
-    if (highlightDragRef.current) {
-      setHighlightDrag(null);
-    }
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -1551,51 +1405,6 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
       {/* Compact Original PDF Toolbar */}
       <div className="pdf-subbar" data-no-canvas-pointer="true">
         <div className="pdf-subbar-left">
-          {onCreateHighlight && (
-            <div className="pl-hl-toolbar" data-no-canvas-pointer="true">
-              <button
-                type="button"
-                className={`mini-action-btn pl-hl-toggle-btn ${highlightBrushActive ? 'is-active' : ''}`}
-                onClick={handleToggleHighlightBrush}
-                title={
-                  highlightBrushActive
-                    ? '在页面上拖动框选区域以画荧光高亮，Esc 退出'
-                    : '开启荧光高亮笔（拖框标注原文）'
-                }
-              >
-                <Highlighter size={12} />
-                荧光高亮
-              </button>
-              <div className="pl-hl-dots" role="radiogroup" aria-label="荧光高亮颜色">
-                {HIGHLIGHT_COLOR_ORDER.map((c) => {
-                  const meta = HIGHLIGHT_COLORS[c];
-                  const active = highlightColor === c;
-                  return (
-                    <button
-                      key={c}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className={`pl-hl-dot pl-hl-dot-${c} ${active ? 'is-active' : ''}`}
-                      style={{ backgroundColor: meta.hex }}
-                      onClick={() => {
-                        setHighlightColor(c);
-                        if (!highlightBrushActive) {
-                          handleToggleHighlightBrush();
-                        }
-                      }}
-                      title={`${meta.label}高亮`}
-                      aria-label={`选择${meta.label}荧光笔`}
-                    />
-                  );
-                })}
-              </div>
-              {highlightBrushActive && (
-                <span className="pl-hl-hint">拖动框选高亮，Esc 退出</span>
-              )}
-            </div>
-          )}
-
           <div ref={refsDrawerWrapRef}>
             <button
               type="button"
@@ -1894,15 +1703,11 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
         className={[
           'reflow-scroll',
           'pdf-overlay-scroll',
-          highlightBrushActive ? 'is-hl-brush' : '',
-          !isInkActive && !highlightBrushActive ? 'pl-longpress-surface' : '',
+          !isInkActive ? 'pl-longpress-surface' : '',
         ]
           .filter(Boolean)
           .join(' ')}
         onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerCancel}
         onContextMenu={handleContextMenu}
       >
         {isLoadingPdf && (
@@ -1944,18 +1749,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
                   pageHighlights={highlightsByPage.get(pageNum) ?? []}
                   pulsingHighlightId={pulsingHighlightId}
                   selectedHighlightId={activeHighlightId}
-                  highlightPreviewRect={
-                    highlightDrag && highlightDrag.pageNum === pageNum
-                      ? [
-                          Math.min(highlightDrag.startX, highlightDrag.curX),
-                          Math.min(highlightDrag.startY, highlightDrag.curY),
-                          Math.max(highlightDrag.startX, highlightDrag.curX),
-                          Math.max(highlightDrag.startY, highlightDrag.curY),
-                        ]
-                      : null
-                  }
-                  highlightPreviewColor={highlightColor}
-                  highlightInteractive={!highlightBrushActive && !isInkActive}
+                  highlightInteractive={!isInkActive}
                   onSelectHighlight={handleSelectHighlight}
                   pageAskHistory={askHistoryByPage.get(pageNum) ?? []}
                   askInkActive={isInkActive && inkVisible}

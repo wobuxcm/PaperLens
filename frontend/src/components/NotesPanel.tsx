@@ -206,6 +206,11 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
     [parsedBlocks],
   );
   const safeHighlights = highlights ?? [];
+  useEffect(() => {
+    if (viewMode === 'highlights' && safeHighlights.length === 0) {
+      setViewMode('cards');
+    }
+  }, [viewMode, safeHighlights.length]);
   const highlightsById = useMemo(() => {
     const map = new Map<string, HighlightItem>();
     for (const hl of safeHighlights) {
@@ -434,19 +439,19 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                   <LayoutList size={11} />
                   <span>卡片</span>
                 </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === 'highlights'}
-                  className={viewMode === 'highlights' ? 'active' : ''}
-                  onClick={() => setViewMode('highlights')}
-                >
-                  <Highlighter size={11} />
-                  <span>高亮</span>
-                  {safeHighlights.length > 0 && (
+                {safeHighlights.length > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === 'highlights'}
+                    className={viewMode === 'highlights' ? 'active' : ''}
+                    onClick={() => setViewMode('highlights')}
+                  >
+                    <Highlighter size={11} />
+                    <span>高亮</span>
                     <span className="notes-tab-count">{safeHighlights.length}</span>
-                  )}
-                </button>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"
