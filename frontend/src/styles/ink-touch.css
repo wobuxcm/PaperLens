@@ -1421,3 +1421,300 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
     padding: 0 6px;
   }
 }
+
+/* ==========================================================================
+   7. Ink Clear Scope Popover Menu
+   ========================================================================== */
+
+.pl-ink-clear-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pl-ink-dock-btn.is-danger-active {
+  background: var(--danger-tint);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.pl-ink-clear-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 165;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 224px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--popover-bg);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+}
+
+.pl-ink-clear-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-body);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pl-ink-clear-menu-item:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+.pl-ink-clear-menu-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.pl-ink-clear-menu-item.is-danger:not(:disabled) {
+  color: var(--danger);
+}
+
+.pl-ink-clear-menu-item.is-danger:hover:not(:disabled) {
+  background: var(--danger-tint);
+  border-color: var(--danger);
+}
+
+.pl-ink-clear-menu-item.is-confirm:not(:disabled) {
+  background: var(--danger-tint);
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.pl-ink-clear-menu-item-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pl-ink-clear-menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-ink-clear-menu-item.is-confirm .pl-ink-clear-menu-badge {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.pl-ink-clear-menu-hint {
+  margin-top: 2px;
+  padding: 5px 8px 2px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--ink-muted);
+  font-size: 11px;
+  line-height: 1.3;
+  text-align: center;
+}
+
+/* ==========================================================================
+   8. Reusable Voice Input Button & Inline Error Popover
+   ========================================================================== */
+
+.pl-voice-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pl-voice-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pl-voice-btn.is-md {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 9px;
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.pl-voice-btn:hover:not(:disabled) {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.pl-voice-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pl-voice-btn.is-recording {
+  background: var(--danger-tint);
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+  padding: 0 9px;
+  animation: pl-voice-pulse 1.5s ease-in-out infinite;
+}
+
+.pl-voice-btn.is-transcribing {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+  opacity: 0.92;
+  padding: 0 9px;
+  cursor: wait;
+}
+
+.pl-voice-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--danger);
+  flex-shrink: 0;
+}
+
+.pl-voice-timer {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.pl-voice-label {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.pl-voice-spin {
+  animation: pl-voice-rotate 0.9s linear infinite;
+}
+
+.pl-voice-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.pl-voice-cancel-btn.is-md {
+  width: 32px;
+  height: 32px;
+}
+
+.pl-voice-cancel-btn:hover {
+  background: var(--btn-hover-bg);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.pl-voice-popover-err {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 210;
+  min-width: 196px;
+  max-width: min(290px, calc(100vw - 24px));
+  padding: 6px 10px;
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  background: var(--popover-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-popover);
+  color: var(--danger);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  pointer-events: none;
+}
+
+@keyframes pl-voice-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 var(--danger-tint);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--danger-tint);
+  }
+}
+
+@keyframes pl-voice-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (pointer: coarse) {
+  .pl-ink-clear-menu-item {
+    min-height: 38px;
+    padding: 8px 12px;
+  }
+
+  .pl-voice-btn,
+  .pl-voice-btn.is-md {
+    min-width: 36px;
+    min-height: 36px;
+    padding: 0 9px;
+  }
+
+  .pl-voice-cancel-btn,
+  .pl-voice-cancel-btn.is-md {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}

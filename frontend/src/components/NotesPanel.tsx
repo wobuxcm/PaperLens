@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
   BookOpenText,
@@ -24,15 +25,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { HighlightItem } from '../research/api';
+import type { HighlightItem, ModelConfig } from '../research/api';
 import { HIGHLIGHT_COLORS } from '../research/Highlights';
+import { VoiceInputButton } from './VoiceInputButton';
+import { insertTextAtCursor } from '../utils/voiceRecorder';
 import type {
   NoteCategory,
   NoteItem,
   PaperDigestResponse,
   PaperSummary,
 } from '../types/paper';
-import { renderMarkdownNodes } from '../utils/markdown';
+import { AcademicMarkdown, InlineRichText } from '../utils/markdown';
 import {
   NOTE_CATEGORIES,
   deleteNoteBlockInMarkdown,
@@ -82,6 +85,17 @@ export interface NotesPanelProps {
   ) => void;
   onExportArchive?: (mode: 'download' | 'copy') => void;
   isExportingArchive?: boolean;
+  quickCaptureRightSlot?: React.ReactNode;
+  voiceAuth?: ModelConfig | null;
+}
+
+function isStandaloneBlockSubItem(item: string): boolean {
+  const trimmed = item.trim();
+  return (
+    (trimmed.startsWith('$$') && trimmed.endsWith('$$')) ||
+    (trimmed.startsWith('\\[') && trimmed.endsWith('\\]')) ||
+    /^!\[[^\]]*\]\([^)\s]+\)$/.test(trimmed)
+  );
 }
 
 const PAPER_NOTE_TEMPLATE = `## 核心创新点
@@ -131,6 +145,8 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   onJumpToDigestAnchor,
   onExportArchive,
   isExportingArchive = false,
+  quickCaptureRightSlot,
+  voiceAuth = null,
 }) => {
   const [viewMode, setViewMode] = useState<NotesViewMode>(() => requestedTab ?? 'cards');
   const [quickCategory, setQuickCategory] = useState<NoteCategory>('innovation');
@@ -139,16 +155,38 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   const [editCategory, setEditCategory] = useState<NoteCategory>('quote');
   const [editBody, setEditBody] = useState('');
   const [expandedQuotes, setExpandedQuotes] = useState<Set<string>>(new Set());
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
   const latestContentRef = useRef(content);
   latestContentRef.current = content;
+  const quickInputRef = useRef<HTMLInputElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const ensureDigestRef = useRef(onEnsureDigestLoaded);
   ensureDigestRef.current = onEnsureDigestLoaded;
 
   useEffect(() => {
     setEditingCardId(null);
     setExpandedQuotes(new Set());
+    setLightboxImage(null);
   }, [paper?.id]);
+
+  useEffect(() => {
+    if (!lightboxImage) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxImage]);
+
+  const handleOpenImage = (src: string, alt: string): void => {
+    setLightboxImage({ src, alt });
+  };
 
   useEffect(() => {
     if (requestedTab) {
@@ -539,6 +577,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                   </div>
                   <div className="notes-quick-input-row">
                     <input
+                      ref={quickInputRef}
                       type="text"
                       className="notes-quick-input"
                       value={quickText}
@@ -552,6 +591,29 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                       placeholder="想到什么直接记一行，回车归档..."
                       aria-label="快速记录一条想法"
                     />
+                    {quickCaptureRightSlot ?? (
+                      <VoiceInputButton
+                        size="sm"
+                        auth={voiceAuth}
+                        contextHint={paper.title}
+                        ariaLabel="语音快速记录笔记"
+                        onTranscribed={(spoken) => {
+                          const { nextValue, nextCursor } = insertTextAtCursor(
+                            quickInputRef.current,
+                            quickText,
+                            spoken,
+                          );
+                          setQuickText(nextValue);
+                          window.requestAnimationFrame(() => {
+                            const el = quickInputRef.current;
+                            if (el) {
+                              el.focus();
+                              el.setSelectionRange(nextCursor, nextCursor);
+                            }
+                          });
+                        }}
+                      />
+                    )}
                     <button
                       type="button"
                       className="notes-quick-send-btn"
@@ -607,7 +669,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                             key={block.id}
                             className={`note-stream-heading level-${Math.min(block.level, 3)}`}
                           >
-                            {block.text}
+                            <InlineRichText text={block.text} onImageClick={handleOpenImage} />
                           </div>
                         );
                       }
@@ -710,6 +772,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                                 ))}
                               </div>
                               <textarea
+                                ref={editTextareaRef}
                                 className="note-card-edit-textarea"
                                 rows={3}
                                 value={editBody}
@@ -728,6 +791,27 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                                 autoFocus
                               />
                               <div className="note-card-edit-actions">
+                                <VoiceInputButton
+                                  size="sm"
+                                  auth={voiceAuth}
+                                  contextHint={paper.title}
+                                  ariaLabel="语音编辑此条笔记"
+                                  onTranscribed={(spoken) => {
+                                    const { nextValue, nextCursor } = insertTextAtCursor(
+                                      editTextareaRef.current,
+                                      editBody,
+                                      spoken,
+                                    );
+                                    setEditBody(nextValue);
+                                    window.requestAnimationFrame(() => {
+                                      const el = editTextareaRef.current;
+                                      if (el) {
+                                        el.focus();
+                                        el.setSelectionRange(nextCursor, nextCursor);
+                                      }
+                                    });
+                                  }}
+                                />
                                 <button
                                   type="button"
                                   className="mini-action-btn"
@@ -748,11 +832,30 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                             </div>
                           ) : (
                             <>
-                              {block.body && <p className="note-card-body">{block.body}</p>}
+                              {block.body && (
+                                <div className="note-card-body">
+                                  <InlineRichText
+                                    text={block.body}
+                                    onImageClick={handleOpenImage}
+                                  />
+                                </div>
+                              )}
                               {block.subBullets.length > 0 && (
                                 <ul className="note-card-sublist">
                                   {block.subBullets.map((sub, idx) => (
-                                    <li key={`${block.id}-sub-${idx}`}>{sub}</li>
+                                    <li
+                                      key={`${block.id}-sub-${idx}`}
+                                      className={
+                                        isStandaloneBlockSubItem(sub)
+                                          ? 'note-card-subitem-block'
+                                          : undefined
+                                      }
+                                    >
+                                      <InlineRichText
+                                        text={sub}
+                                        onImageClick={handleOpenImage}
+                                      />
+                                    </li>
                                   ))}
                                 </ul>
                               )}
@@ -761,7 +864,12 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                                   className={`note-card-quotes ${isLongQuote && !isQuoteExpanded ? 'is-clamped' : ''}`}
                                 >
                                   {block.quotes.map((q, idx) => (
-                                    <p key={`${block.id}-q-${idx}`}>{q}</p>
+                                    <p key={`${block.id}-q-${idx}`}>
+                                      <InlineRichText
+                                        text={q}
+                                        onImageClick={handleOpenImage}
+                                      />
+                                    </p>
                                   ))}
                                   {isLongQuote && (
                                     <button
@@ -878,7 +986,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
             {viewMode === 'preview' && (
               <div className="notes-preview">
                 {content.trim() ? (
-                  renderMarkdownNodes(content)
+                  <AcademicMarkdown content={content} onImageClick={handleOpenImage} />
                 ) : (
                   <p className="notes-preview-empty">
                     暂无笔记内容，可在「速记卡片」或「Markdown」中开始记录。
@@ -894,6 +1002,42 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           </div>
         </>
       )}
+
+      {lightboxImage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="note-img-lightbox"
+            role="dialog"
+            aria-modal="true"
+            aria-label={lightboxImage.alt || '图片放大预览'}
+            onClick={() => setLightboxImage(null)}
+          >
+            <div
+              className="note-img-lightbox-dialog"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                className="note-img-lightbox-close"
+                onClick={() => setLightboxImage(null)}
+                aria-label="关闭大图预览"
+                title="关闭 (Esc)"
+              >
+                <X size={18} />
+              </button>
+              <img
+                src={lightboxImage.src}
+                alt={lightboxImage.alt}
+                className="note-img-lightbox-img"
+              />
+              {lightboxImage.alt && (
+                <div className="note-img-lightbox-caption">{lightboxImage.alt}</div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
     </aside>
   );
 };

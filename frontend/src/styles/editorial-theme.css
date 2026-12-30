@@ -4615,3 +4615,592 @@ html[data-theme='dark'] .digest-retry-btn:hover:not(:disabled) {
   background: var(--pdf-sentence-active);
   box-shadow: inset 0 -1.5px 0 var(--pdf-sentence-active-line);
 }
+
+
+/* ==========================================================================
+   Academic Markdown + KaTeX Renderer, Note Card Images & Lightbox
+   Theme-safe across paper / warm / dark using design tokens only.
+   ========================================================================== */
+
+.pl-md-root {
+  color: var(--ink-body);
+  font-size: 13.5px;
+  line-height: 1.72;
+  word-break: break-word;
+}
+
+.pl-md-root > :first-child {
+  margin-top: 0;
+}
+
+.pl-md-root > :last-child {
+  margin-bottom: 0;
+}
+
+.pl-md-h2,
+.pl-md-h3,
+.pl-md-h4,
+.pl-md-h5 {
+  margin: 1.05em 0 0.45em;
+  color: var(--ink-primary);
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.pl-md-h2 {
+  font-size: 15.5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.pl-md-h3 {
+  font-size: 14.2px;
+}
+
+.pl-md-h4 {
+  font-size: 13.2px;
+  color: var(--ink-secondary);
+}
+
+.pl-md-h5 {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.pl-md-p {
+  margin: 0.48em 0;
+  color: var(--ink-body);
+}
+
+.pl-md-ul,
+.pl-md-ol {
+  margin: 0.42em 0 0.62em;
+  padding-left: 1.38em;
+}
+
+.pl-md-sublist {
+  margin: 0.25em 0 0.25em;
+}
+
+.pl-md-li {
+  margin: 0.24em 0;
+  color: var(--ink-body);
+}
+
+.pl-md-li-text {
+  display: inline;
+}
+
+.pl-md-quote {
+  margin: 0.55em 0;
+  padding: 6px 11px;
+  border-left: 2.5px solid var(--teal-border);
+  border-radius: 0 7px 7px 0;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.pl-md-quote > :first-child {
+  margin-top: 0;
+}
+
+.pl-md-quote > :last-child {
+  margin-bottom: 0;
+}
+
+.pl-md-hr {
+  margin: 0.9em 0;
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.pl-md-inline-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--teal-primary);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.pl-md-code {
+  margin: 0.6em 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.pl-md-code code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.pl-md-math-block {
+  display: block;
+  margin: 0.55em 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  max-width: 100%;
+  color: var(--ink-primary);
+}
+
+.pl-md-math-block .katex-display {
+  margin: 0;
+}
+
+.pl-md-math-block-inline {
+  margin: 6px 0;
+  padding: 6px 8px;
+}
+
+.pl-md-table-wrap {
+  margin: 0.65em 0;
+  border-color: var(--border-hairline);
+  background: var(--bg-elevated);
+}
+
+.pl-md-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  color: var(--ink-body);
+}
+
+.pl-md-table th,
+.pl-md-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  border-right: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.pl-md-table th {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.pl-md-table td:last-child,
+.pl-md-table th:last-child {
+  border-right: none;
+}
+
+.pl-md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.pl-md-link {
+  color: var(--teal-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pl-md-link:hover {
+  color: var(--teal-hover);
+}
+
+.pl-md-figure {
+  margin: 0.6em 0;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.pl-md-figure-img {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  width: auto;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  object-fit: contain;
+}
+
+.pl-md-figure-img.is-clickable {
+  cursor: zoom-in;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pl-md-figure-img.is-clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sheet);
+}
+
+.pl-md-figcaption {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.pl-md-img-btn {
+  display: inline-flex;
+  padding: 0;
+  margin: 4px 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+  max-width: 100%;
+  border-radius: 7px;
+}
+
+.pl-md-img-btn:focus-visible {
+  outline: 2px solid var(--teal-primary);
+  outline-offset: 2px;
+}
+
+.pl-md-blocked-img {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--amber-tint);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-primary);
+  font-size: 11.5px;
+}
+
+/* Note card thumbnail images & block sub-items */
+.note-card-img {
+  display: block;
+  max-width: 100%;
+  max-height: 180px;
+  width: auto;
+  height: auto;
+  border-radius: 7px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  object-fit: contain;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pl-md-img-btn:hover .note-card-img {
+  border-color: var(--teal-border);
+  box-shadow: var(--shadow-sheet);
+}
+
+.note-card-subitem-block {
+  list-style: none;
+  margin-left: -14px;
+}
+
+.note-card-body .pl-md-math-block,
+.note-card-sublist .pl-md-math-block {
+  font-size: 0.96em;
+}
+
+.note-card-quotes .pl-md-math-block {
+  margin: 4px 0;
+  padding: 4px 6px;
+  background: var(--bg-elevated);
+}
+
+/* Lightweight image preview lightbox */
+.note-img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 18, 24, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.note-img-lightbox-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: min(92vw, 1080px);
+  max-height: 90vh;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+}
+
+.note-img-lightbox-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--popover-bg);
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-sheet);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.note-img-lightbox-close:hover {
+  background: var(--btn-hover-bg);
+  color: var(--teal-primary);
+}
+
+.note-img-lightbox-img {
+  display: block;
+  max-width: calc(92vw - 32px);
+  max-height: calc(90vh - 68px);
+  width: auto;
+  height: auto;
+  border-radius: 8px;
+  background: var(--bg-paper);
+  object-fit: contain;
+}
+
+.note-img-lightbox-caption {
+  max-width: 100%;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  text-align: center;
+  word-break: break-word;
+}
+
+/* ==========================================================================
+   QuickNote Formula LaTeX Recognition, Garble Notice & Voice Input Layout
+   ========================================================================== */
+
+.quick-note-crop-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quick-note-formula-standalone {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.quick-note-formula-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--teal-border);
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.quick-note-formula-btn:hover:not(:disabled) {
+  background: var(--teal-primary);
+  border-color: var(--teal-primary);
+  color: #ffffff;
+}
+
+.quick-note-formula-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.quick-note-formula-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--danger-tint);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.quick-note-garble-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--amber-tint);
+  border: 1px solid var(--amber-border);
+  color: var(--amber-primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.quick-note-garble-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.quick-note-garble-msg svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.quick-note-source-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.quick-note-source-toggle input[type='checkbox'] {
+  accent-color: var(--teal-primary);
+  margin: 0;
+}
+
+.quick-note-latex-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--teal-border);
+}
+
+.quick-note-latex-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--teal-primary);
+}
+
+.quick-note-latex-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.quick-note-latex-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quick-note-mini-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.quick-note-mini-link:hover {
+  background: var(--btn-hover-bg);
+  color: var(--teal-primary);
+}
+
+.quick-note-mini-link.is-danger:hover {
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+
+.quick-note-latex-render {
+  overflow-x: auto;
+  padding: 2px 0;
+  color: var(--ink-primary);
+}
+
+.quick-note-latex-editor {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--ink-primary);
+  resize: vertical;
+}
+
+.quick-note-input-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.quick-note-input-wrap .quick-note-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-note-voice-btn {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.pl-query-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.pl-query-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.pl-field-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.pl-dock-loading {
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-muted);
+  font-size: 13px;
+}

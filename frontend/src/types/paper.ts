@@ -469,6 +469,7 @@ export interface QuickNoteDraft {
   seqId?: string;
   box?: [number, number, number, number];
   cropUrl?: string;
+  annotatedImageUrl?: string;
   source?: 'lasso' | 'context';
 }
 

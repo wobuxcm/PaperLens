@@ -36,6 +36,7 @@ import {
   listInkStrokes,
   pageImage,
   patchHighlight,
+  recognize,
   type AskHistoryItem,
   type GlobalSearchHit,
   type HighlightCreateInput,
@@ -67,7 +68,7 @@ import { ReadingSync } from './utils/readingSync';
 import { LibrarySidebar } from './components/LibrarySidebar';
 import { NotesPanel } from './components/NotesPanel';
 import { PinnedFiguresDock } from './components/PinnedFiguresDock';
-import { QuickNotePopover } from './components/QuickNotePopover';
+import { QuickNotePopover, type QuickNoteSaveOptions } from './components/QuickNotePopover';
 import { ReferencePreviewPopover } from './components/ReferencePreviewPopover';
 import { SearchBarPopover } from './components/SearchBarPopover';
 import { ToastStack } from './components/ToastStack';
@@ -1375,6 +1376,7 @@ export const App: React.FC = () => {
 
   // Global keyboard shortcuts: Ctrl/Cmd+F search, F Zen, N notes, [ / ] page nav, C crop margins, R reset reveals, Escape
   useEffect(() => {
+    const isModalToolOpen = tool !== null && tool.panel !== 'ask' && tool.panel !== 'recognition';
     const anyModalOpen =
       translationModalOpen ||
       glossaryModalOpen ||
@@ -1382,7 +1384,7 @@ export const App: React.FC = () => {
       ipadModalOpen ||
       zoteroGuideOpen ||
       zoteroSyncModalOpen ||
-      tool !== null ||
+      isModalToolOpen ||
       editingPaper !== null ||
       quickNoteDraft !== null;
 
@@ -1975,26 +1977,68 @@ export const App: React.FC = () => {
     [activePaper, appendNoteMarkdown],
   );
 
+  const handleRecognizeQuickNoteFormula = useCallback(
+    async (useAnnotatedImage: boolean): Promise<string> => {
+      if (!activePaper || !quickNoteDraft) {
+        throw new Error('当前没有可识别的选区');
+      }
+      const auth = buildAiNoteAuthPayload();
+      if (!auth) {
+        throw new Error('请先在 API 设置中配置支持图片输入的模型');
+      }
+      const res = await recognize(activePaper.id, {
+        page_num: quickNoteDraft.pageNum,
+        bbox: quickNoteDraft.box ?? [0, 0, 1, 1],
+        kind: 'formula',
+        language: 'en-US',
+        method: 'vision',
+        ...auth,
+        ...(useAnnotatedImage && quickNoteDraft.annotatedImageUrl
+          ? { image_data_url: quickNoteDraft.annotatedImageUrl }
+          : {}),
+      });
+      return res.content;
+    },
+    [activePaper, quickNoteDraft, buildAiNoteAuthPayload],
+  );
+
   const handleQuickNoteSaveManual = useCallback(
-    async (category: NoteCategory, thought: string, includeCrop = false): Promise<void> => {
+    async (
+      category: NoteCategory,
+      thought: string,
+      includeCrop = false,
+      options?: QuickNoteSaveOptions,
+    ): Promise<void> => {
       if (!activePaper || !quickNoteDraft) {
         return;
       }
+      const includeSourceText = options?.includeSourceText ?? true;
+      const formulaLatex = (options?.formulaLatex ?? '').trim();
       const cropMarkdown =
         includeCrop && quickNoteDraft.cropUrl
           ? `![P.${quickNoteDraft.pageNum} 圈选截图](${quickNoteDraft.cropUrl})`
           : '';
-      const resolvedThought = cropMarkdown
-        ? thought.trim()
-          ? `${thought.trim()}\n${cropMarkdown}`
-          : `圈选区域截图笔记\n${cropMarkdown}`
-        : thought;
+      const thoughtParts: string[] = [];
+      if (thought.trim()) {
+        thoughtParts.push(thought.trim());
+      } else if (formulaLatex) {
+        thoughtParts.push(`公式笔记（P.${quickNoteDraft.pageNum}）`);
+      } else if (cropMarkdown && !includeSourceText) {
+        thoughtParts.push('圈选区域截图笔记');
+      }
+      if (formulaLatex) {
+        thoughtParts.push(formulaLatex);
+      }
+      if (cropMarkdown) {
+        thoughtParts.push(cropMarkdown);
+      }
+      const resolvedThought = thoughtParts.join('\n');
       const cardMd = formatQuickNoteMarkdown({
         category,
         thought: resolvedThought,
         pageNum: quickNoteDraft.pageNum,
-        sourceText: quickNoteDraft.sourceText,
-        translatedText: quickNoteDraft.translatedText,
+        sourceText: includeSourceText ? quickNoteDraft.sourceText : '',
+        translatedText: includeSourceText ? quickNoteDraft.translatedText : undefined,
       });
       const label = getNoteCategoryLabel(category);
       const pageNum = quickNoteDraft.pageNum;
@@ -2002,16 +2046,23 @@ export const App: React.FC = () => {
       await appendNoteMarkdown(
         cardMd,
         `已记入笔记 [${label} · P.${pageNum}]`,
-        cropMarkdown
-          ? '已附轻量化原页裁图链接与页码锚点，可在右侧「笔记 → 速记卡片」查看'
-          : '已自动同步到本地 SQLite，可在右侧「笔记 → 速记卡片」查看',
+        formulaLatex
+          ? '已保存标准 LaTeX 公式与页码锚点，可在右侧「笔记 → 速记卡片」查看排版效果'
+          : cropMarkdown
+            ? '已附轻量化原页裁图链接与页码锚点，可在右侧「笔记 → 速记卡片」查看'
+            : '已自动同步到本地 SQLite，可在右侧「笔记 → 速记卡片」查看',
       );
     },
     [activePaper, quickNoteDraft, appendNoteMarkdown],
   );
 
   const handleQuickNoteSaveAiDigest = useCallback(
-    async (category: NoteCategory, thought: string, includeCrop = false): Promise<void> => {
+    async (
+      category: NoteCategory,
+      thought: string,
+      includeCrop = false,
+      options?: QuickNoteSaveOptions,
+    ): Promise<void> => {
       if (!activePaper || !quickNoteDraft) {
         return;
       }
@@ -2020,12 +2071,15 @@ export const App: React.FC = () => {
         notify('warning', '请先配置大模型 API 后使用 AI 提炼');
         return;
       }
+      const includeSourceText = options?.includeSourceText ?? true;
+      const formulaLatex = (options?.formulaLatex ?? '').trim();
+      const textForSummary = formulaLatex || quickNoteDraft.sourceText;
       setIsAiNoteSummarizing(true);
       try {
         const res = await generateAiNoteSummary(activePaper.id, {
           scope: 'excerpt',
-          text: quickNoteDraft.sourceText,
-          translated_text: quickNoteDraft.translatedText,
+          text: textForSummary,
+          translated_text: includeSourceText ? quickNoteDraft.translatedText : undefined,
           page_num: quickNoteDraft.pageNum,
           ...auth,
         });
@@ -2036,12 +2090,17 @@ export const App: React.FC = () => {
                 .split(/\r?\n/)
                 .map((l) => l.replace(/^[-*•]\s*/, '').trim())
                 .filter((l) => l.length > 0);
+        const thoughtWithFormula = formulaLatex
+          ? thought.trim()
+            ? `${thought.trim()}\n${formulaLatex}`
+            : formulaLatex
+          : thought;
         const baseCardMd = formatQuickNoteMarkdown({
           category,
-          thought,
+          thought: thoughtWithFormula,
           bullets,
           pageNum: quickNoteDraft.pageNum,
-          sourceText: quickNoteDraft.sourceText,
+          sourceText: includeSourceText ? quickNoteDraft.sourceText : '',
         });
         const cardMd =
           includeCrop && quickNoteDraft.cropUrl
@@ -3068,6 +3127,16 @@ export const App: React.FC = () => {
           if (activeNoteId.current !== paperId) {
             return;
           }
+          if (input.clear_all) {
+            const targetDesc =
+              input.layer === 'pdf'
+                ? '整篇 PDF 手写笔迹'
+                : input.layer === 'scratchpad'
+                  ? '整篇全部草稿纸'
+                  : '整篇全部手写笔迹与草稿纸';
+            notify('info', `已清空${targetDesc}（可点击撤销恢复）`);
+            return;
+          }
           const label = input.layer === 'scratchpad' ? '草稿' : '手写笔迹';
           const pageLabel = input.page_num ? `第 ${input.page_num} 页` : '选中';
           notify('info', `已清空${pageLabel}${label}（可点击撤销恢复）`);
@@ -3089,6 +3158,13 @@ export const App: React.FC = () => {
   const handleClearInkPage = useCallback(
     (pageNum: number, layer: InkLayer): void => {
       handleBulkDeleteInkStrokes({ page_num: pageNum, layer });
+    },
+    [handleBulkDeleteInkStrokes],
+  );
+
+  const handleClearAllInk = useCallback(
+    (layer?: InkLayer): void => {
+      handleBulkDeleteInkStrokes(layer ? { clear_all: true, layer } : { clear_all: true });
     },
     [handleBulkDeleteInkStrokes],
   );
@@ -3271,6 +3347,7 @@ export const App: React.FC = () => {
     if (!activePaper || (inkTool === 'off' && !scratchpadOpen)) {
       return;
     }
+    const isModalToolOpen = tool !== null && tool.panel !== 'ask' && tool.panel !== 'recognition';
     const anyModalOpen =
       translationModalOpen ||
       glossaryModalOpen ||
@@ -3278,7 +3355,7 @@ export const App: React.FC = () => {
       ipadModalOpen ||
       zoteroGuideOpen ||
       zoteroSyncModalOpen ||
-      tool !== null ||
+      isModalToolOpen ||
       editingPaper !== null ||
       quickNoteDraft !== null;
     if (anyModalOpen) {
@@ -3479,6 +3556,7 @@ export const App: React.FC = () => {
         translatedText: resolvedTranslated || undefined,
         box: payload.bbox,
         cropUrl,
+        annotatedImageUrl: payload.annotatedImageUrl ?? undefined,
         source: 'lasso',
       });
       return;
@@ -3565,8 +3643,17 @@ export const App: React.FC = () => {
     });
   };
 
+  const isToolDockable =
+    tool !== null && (tool.panel === 'ask' || tool.panel === 'recognition');
+
   const jumpFromTool: Jump = (paperId, pageNum, seqId, blockId) => {
-    setTool(null);
+    const keepDocked =
+      isToolDockable &&
+      activePaper?.id === paperId &&
+      (typeof window === 'undefined' || window.innerWidth > 960);
+    if (!keepDocked) {
+      setTool(null);
+    }
     closeSidebarOnMobile();
     const target = { pageNum, seqId, blockId, nonce: Date.now() };
     if (activePaper?.id === paperId) setJumpToPageRequest(target);
@@ -3665,7 +3752,14 @@ export const App: React.FC = () => {
         symbolsOpen={symbolsOpen}
         onToggleSymbols={() => setSymbolsOpen((prev) => !prev)}
         onToggleSidebar={handleToggleSidebar}
-        onToggleNotes={() => setNotesOpen((prev) => !prev)}
+        onToggleNotes={() => {
+          if (isToolDockable) {
+            setTool(null);
+            setNotesOpen(true);
+            return;
+          }
+          setNotesOpen((prev) => !prev);
+        }}
         onAsk={() => openTool({ panel: 'ask' })}
         onRecognize={() => openTool({ panel: 'recognition' })}
         onOpenSeminarBrief={() => openTool({ panel: 'seminar' })}
@@ -3816,6 +3910,7 @@ export const App: React.FC = () => {
                 onUpdateInkStrokes={handleUpdateInkStrokes}
                 onDeleteInkStrokes={handleDeleteInkStrokes}
                 onClearInkPage={handleClearInkPage}
+                onClearAllInk={handleClearAllInk}
                 onUndoInk={handleUndoInk}
                 onRedoInk={handleRedoInk}
                 onLassoAction={handleLassoAction}
@@ -3906,6 +4001,7 @@ export const App: React.FC = () => {
                 onUpdateInkStrokes={handleUpdateInkStrokes}
                 onDeleteInkStrokes={handleDeleteInkStrokes}
                 onClearInkPage={handleClearInkPage}
+                onClearAllInk={handleClearAllInk}
                 onUndoInk={handleUndoInk}
                 onRedoInk={handleRedoInk}
                 onLassoAction={handleLassoAction}
@@ -3967,7 +4063,7 @@ export const App: React.FC = () => {
           )}
         </section>
 
-        {notesOpen && (
+        {notesOpen && !isToolDockable && (
           <NotesPanel
             key={activePaper?.id ?? 'empty'}
             paper={activePaper}
@@ -4001,7 +4097,31 @@ export const App: React.FC = () => {
             onJumpToDigestAnchor={handleJumpToDigestAnchor}
             onExportArchive={handleExportArchive}
             isExportingArchive={isExportingArchive}
+            voiceAuth={buildAiNoteAuthPayload()}
           />
+        )}
+
+        {tool && isToolDockable && (
+          <React.Suspense fallback={<aside className="pl-dock-panel pl-dock-loading">正在加载研读工具…</aside>}>
+            <ResearchTools target={tool} paper={activePaper} papers={papers} page={currentPageNum}
+              auth={buildAiNoteAuthPayload()} onClose={() => setTool(null)}
+              onSettings={() => { setTool(null); setApiSettingsModalOpen(true); }}
+              jump={jumpFromTool} onJumpToGlobalHit={handleJumpToGlobalHit} saveCard={saveResearchCard} onMastered={refreshMastered}
+              flushWords={flushWords} refreshPaper={async () => {
+                if (activePaper) await fetchPaperDetail(activePaper.id, true);
+              }}
+              pinnedFigureLabels={pinnedItems.map((item) => item.displayLabel)}
+              highlightCount={highlights.length}
+              hasNotes={noteContent.trim().length > 0}
+              askHistory={askHistory}
+              onAskHistoryCreated={handleAskHistoryCreated}
+              onAskHistoryDeleted={handleAskHistoryDeleted}
+              onAskHistoryCleared={handleAskHistoryCleared}
+              onAppendToNotes={(markdown) => {
+                setNotesOpen(true);
+                void appendNoteMarkdown(markdown, '组会汇报讲稿已追加到本篇笔记');
+              }}/>
+          </React.Suspense>
         )}
       </main>
 
@@ -4048,6 +4168,9 @@ export const App: React.FC = () => {
           draft={quickNoteDraft}
           hasApiAvailable={hasApiAvailable}
           isAiSummarizing={isAiNoteSummarizing}
+          auth={buildAiNoteAuthPayload()}
+          paperTitle={activePaper.title}
+          onRecognizeFormula={handleRecognizeQuickNoteFormula}
           onSaveManual={handleQuickNoteSaveManual}
           onResearch={kind => openTool({ panel: kind === 'recognition' ? 'recognition' : 'ask',
             box: quickNoteDraft.box, draft: quickNoteDraft, definition: kind === 'definition' })}
@@ -4129,7 +4252,7 @@ export const App: React.FC = () => {
             notify('success', '已保存分组、标签和阅读状态');
           }}/>
       )}
-      {tool && (
+      {tool && !isToolDockable && (
         <React.Suspense fallback={<div className="modal-backdrop">正在加载研读工具…</div>}>
           <ResearchTools target={tool} paper={activePaper} papers={papers} page={currentPageNum}
             auth={buildAiNoteAuthPayload()} onClose={() => setTool(null)}

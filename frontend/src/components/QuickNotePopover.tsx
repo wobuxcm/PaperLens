@@ -1,41 +1,101 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { BookmarkPlus, Loader2, MessageCircleQuestion, ScanLine, Search, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookmarkPlus,
+  Edit3,
+  Loader2,
+  MessageCircleQuestion,
+  ScanLine,
+  Search,
+  Sigma,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { ModelConfig } from '../research/api';
 import type { NoteCategory, QuickNoteDraft } from '../types/paper';
+import { detectGarbledFormulaText, normalizeRecognizedLatex } from '../utils/formulaDetect';
+import { AcademicMarkdown, InlineRichText } from '../utils/markdown';
 import { NOTE_CATEGORIES } from '../utils/noteCards';
+import { insertTextAtCursor } from '../utils/voiceRecorder';
+import { VoiceInputButton } from './VoiceInputButton';
+
+export interface QuickNoteSaveOptions {
+  includeSourceText: boolean;
+  formulaLatex: string;
+}
 
 interface QuickNotePopoverProps {
   draft: QuickNoteDraft;
   hasApiAvailable: boolean;
   isAiSummarizing: boolean;
-  onSaveManual: (category: NoteCategory, thought: string, includeCrop: boolean) => Promise<void>;
-  onSaveAiDigest: (category: NoteCategory, thought: string, includeCrop: boolean) => Promise<void>;
+  auth?: ModelConfig | null;
+  paperTitle?: string;
+  onRecognizeFormula?: (useAnnotatedImage: boolean) => Promise<string>;
+  onSaveManual: (
+    category: NoteCategory,
+    thought: string,
+    includeCrop: boolean,
+    options?: QuickNoteSaveOptions,
+  ) => Promise<void>;
+  onSaveAiDigest: (
+    category: NoteCategory,
+    thought: string,
+    includeCrop: boolean,
+    options?: QuickNoteSaveOptions,
+  ) => Promise<void>;
   onClose: () => void;
   onResearch: (type: 'ask' | 'definition' | 'recognition') => void;
 }
 
-const POPOVER_EST_WIDTH = 368;
-const POPOVER_EST_HEIGHT = 362;
+const POPOVER_EST_WIDTH = 388;
+const POPOVER_EST_HEIGHT = 380;
 
 export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
   draft,
   hasApiAvailable,
   isAiSummarizing,
+  auth = null,
+  paperTitle,
+  onRecognizeFormula,
   onSaveManual,
   onSaveAiDigest,
   onClose,
   onResearch,
 }) => {
-  const [category, setCategory] = useState<NoteCategory>('quote');
+  const cleanSource = draft.sourceText.replace(/\s+/g, ' ').trim();
+  const cleanTrans = (draft.translatedText ?? '').replace(/\s+/g, ' ').trim();
+  const garbleCheck = useMemo(() => detectGarbledFormulaText(draft.sourceText), [draft.sourceText]);
+  const isSuspectedFormulaGarble = garbleCheck.isLikelyGarbled || Boolean(draft.equation);
+  const hasCrop = Boolean(draft.cropUrl);
+
+  const [category, setCategory] = useState<NoteCategory>(() =>
+    draft.equation || garbleCheck.isLikelyGarbled ? 'method' : 'quote',
+  );
   const [thought, setThought] = useState('');
   const [includeCrop, setIncludeCrop] = useState(() => Boolean(draft.cropUrl));
+  const [includeSourceText, setIncludeSourceText] = useState(() =>
+    !(hasCrop && isSuspectedFormulaGarble),
+  );
+  const [formulaLatex, setFormulaLatex] = useState('');
+  const [editingFormulaRaw, setEditingFormulaRaw] = useState(false);
+  const [isRecognizingFormula, setIsRecognizingFormula] = useState(false);
+  const [formulaError, setFormulaError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    setCategory('quote');
+    const check = detectGarbledFormulaText(draft.sourceText);
+    const likelyGarbled = check.isLikelyGarbled || Boolean(draft.equation);
+    setCategory(likelyGarbled ? 'method' : 'quote');
     setThought('');
     setIncludeCrop(Boolean(draft.cropUrl));
+    setIncludeSourceText(!(Boolean(draft.cropUrl) && likelyGarbled));
+    setFormulaLatex('');
+    setEditingFormulaRaw(false);
+    setIsRecognizingFormula(false);
+    setFormulaError(null);
     setIsSaving(false);
     const focusTimer = window.setTimeout(() => {
       textareaRef.current?.focus();
@@ -43,9 +103,11 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
     return () => window.clearTimeout(focusTimer);
   }, [draft]);
 
+  const busy = isSaving || isAiSummarizing || isRecognizingFormula;
+
   useEffect(() => {
     const handleOutsidePointerDown = (e: PointerEvent): void => {
-      if (isAiSummarizing || isSaving) {
+      if (busy) {
         return;
       }
       if (popoverRef.current && e.target instanceof Node && !popoverRef.current.contains(e.target)) {
@@ -53,7 +115,7 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
       }
     };
     const handleKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !isAiSummarizing && !isSaving) {
+      if (e.key === 'Escape' && !busy) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
@@ -65,20 +127,53 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
       window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [isAiSummarizing, isSaving, onClose]);
+  }, [busy, onClose]);
 
   const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const estHeight = draft.cropUrl ? 430 : POPOVER_EST_HEIGHT;
+  const estHeight = draft.cropUrl ? 470 : POPOVER_EST_HEIGHT;
   const left = Math.max(12, Math.min(draft.x + 8, viewportW - POPOVER_EST_WIDTH - 12));
   const top = Math.max(12, Math.min(draft.y + 8, viewportH - estHeight - 12));
 
-  const cleanSource = draft.sourceText.replace(/\s+/g, ' ').trim();
-  const cleanTrans = (draft.translatedText ?? '').replace(/\s+/g, ' ').trim();
-  const hasCrop = Boolean(draft.cropUrl);
   const showResearchTools = draft.source !== 'lasso';
-  const busy = isSaving || isAiSummarizing;
-  const canManualSave = Boolean(thought.trim() || cleanSource || (hasCrop && includeCrop));
+  const canRecognizeFormula = Boolean(
+    hasApiAvailable && onRecognizeFormula && (draft.box || draft.annotatedImageUrl),
+  );
+  const trimmedFormula = formulaLatex.trim();
+  const effectiveHasSource = Boolean(includeSourceText && cleanSource);
+  const canManualSave = Boolean(
+    thought.trim() || trimmedFormula || effectiveHasSource || (hasCrop && includeCrop),
+  );
+  const canAiDigest = Boolean(hasApiAvailable && (trimmedFormula || cleanSource));
+
+  const handleRecognizeFormulaClick = async (): Promise<void> => {
+    if (!onRecognizeFormula || busy) {
+      return;
+    }
+    setFormulaError(null);
+    setIsRecognizingFormula(true);
+    try {
+      const rawLatex = await onRecognizeFormula(Boolean(draft.annotatedImageUrl));
+      const normalized = normalizeRecognizedLatex(rawLatex);
+      if (!normalized) {
+        setFormulaError('未识别出有效公式，请重新圈选或手动输入 LaTeX');
+        return;
+      }
+      setFormulaLatex(normalized);
+      setEditingFormulaRaw(false);
+      if (isSuspectedFormulaGarble) {
+        setIncludeSourceText(false);
+      }
+      if (category === 'quote') {
+        setCategory('method');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error && err.message.trim() ? err.message : '公式视觉识别失败，请检查模型是否支持图片输入';
+      setFormulaError(msg);
+    } finally {
+      setIsRecognizingFormula(false);
+    }
+  };
 
   const triggerManualSave = async (): Promise<void> => {
     if (busy || !canManualSave) {
@@ -86,17 +181,23 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
     }
     setIsSaving(true);
     try {
-      await onSaveManual(category, thought.trim(), hasCrop && includeCrop);
+      await onSaveManual(category, thought.trim(), hasCrop && includeCrop, {
+        includeSourceText,
+        formulaLatex: trimmedFormula,
+      });
     } finally {
       setIsSaving(false);
     }
   };
 
   const triggerAiDigest = async (): Promise<void> => {
-    if (busy || !hasApiAvailable || !cleanSource) {
+    if (busy || !canAiDigest) {
       return;
     }
-    await onSaveAiDigest(category, thought.trim(), hasCrop && includeCrop);
+    await onSaveAiDigest(category, thought.trim(), hasCrop && includeCrop, {
+      includeSourceText,
+      formulaLatex: trimmedFormula,
+    });
   };
 
   return (
@@ -131,43 +232,159 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
 
       {showResearchTools && (
         <div className="pl-note-tools">
-          <button type="button" disabled={busy} onClick={() => onResearch('ask')}><MessageCircleQuestion size={14}/>问论文</button>
-          <button type="button" disabled={busy} onClick={() => onResearch('definition')}><Search size={14}/>符号溯源</button>
-          <button type="button" disabled={busy} onClick={() => onResearch('recognition')}><ScanLine size={14}/>框选解析</button>
+          <button type="button" disabled={busy} onClick={() => onResearch('ask')}>
+            <MessageCircleQuestion size={14} />
+            问论文
+          </button>
+          <button type="button" disabled={busy} onClick={() => onResearch('definition')}>
+            <Search size={14} />
+            符号溯源
+          </button>
+          <button type="button" disabled={busy} onClick={() => onResearch('recognition')}>
+            <ScanLine size={14} />
+            框选解析
+          </button>
         </div>
       )}
+
       {hasCrop && draft.cropUrl && (
         <div className="quick-note-crop-section">
-          <label className="quick-note-crop-toggle">
-            <input
-              type="checkbox"
-              checked={includeCrop}
-              disabled={busy}
-              onChange={(e) => setIncludeCrop(e.target.checked)}
-            />
-            <span>附带选区裁图（P.{draft.pageNum}）</span>
-          </label>
+          <div className="quick-note-crop-bar">
+            <label className="quick-note-crop-toggle">
+              <input
+                type="checkbox"
+                checked={includeCrop}
+                disabled={busy}
+                onChange={(e) => setIncludeCrop(e.target.checked)}
+              />
+              <span>附带选区裁图（P.{draft.pageNum}）</span>
+            </label>
+            {canRecognizeFormula && (
+              <button
+                type="button"
+                className="quick-note-formula-btn"
+                disabled={busy}
+                onClick={() => void handleRecognizeFormulaClick()}
+                title="调用视觉模型将圈选公式转为标准 LaTeX 并实时排版，彻底告别 PDF 乱码"
+              >
+                {isRecognizingFormula ? (
+                  <Loader2 size={12} className="spin" />
+                ) : (
+                  <Sigma size={12} />
+                )}
+                <span>{isRecognizingFormula ? '识别公式中…' : trimmedFormula ? '重识公式' : 'AI 识别公式为 LaTeX'}</span>
+              </button>
+            )}
+          </div>
           {includeCrop && (
             <img
               className="quick-note-crop-thumb"
-              src={draft.cropUrl}
+              src={draft.annotatedImageUrl || draft.cropUrl}
               alt={`第 ${draft.pageNum} 页圈选裁图预览`}
             />
           )}
         </div>
       )}
-      {cleanSource ? (
+
+      {!hasCrop && canRecognizeFormula && (
+        <div className="quick-note-formula-standalone">
+          <button
+            type="button"
+            className="quick-note-formula-btn"
+            disabled={busy}
+            onClick={() => void handleRecognizeFormulaClick()}
+          >
+            {isRecognizingFormula ? <Loader2 size={12} className="spin" /> : <Sigma size={12} />}
+            <span>{isRecognizingFormula ? '识别公式中…' : 'AI 识别公式为 LaTeX'}</span>
+          </button>
+        </div>
+      )}
+
+      {formulaError && (
+        <div className="quick-note-formula-error" role="alert">
+          <AlertTriangle size={12} />
+          <span>{formulaError}</span>
+        </div>
+      )}
+
+      {trimmedFormula && (
+        <div className="quick-note-latex-card">
+          <div className="quick-note-latex-head">
+            <span>
+              <Sigma size={12} /> 已识别公式（LaTeX 预览）
+            </span>
+            <div className="quick-note-latex-ops">
+              <button
+                type="button"
+                className="quick-note-mini-link"
+                disabled={busy}
+                onClick={() => setEditingFormulaRaw((prev) => !prev)}
+              >
+                <Edit3 size={11} />
+                {editingFormulaRaw ? '完成' : '微调源码'}
+              </button>
+              <button
+                type="button"
+                className="quick-note-mini-link is-danger"
+                disabled={busy}
+                onClick={() => {
+                  setFormulaLatex('');
+                  setEditingFormulaRaw(false);
+                }}
+              >
+                清除
+              </button>
+            </div>
+          </div>
+          <div className="quick-note-latex-render">
+            <AcademicMarkdown content={trimmedFormula} />
+          </div>
+          {editingFormulaRaw && (
+            <textarea
+              className="quick-note-latex-editor"
+              rows={3}
+              value={formulaLatex}
+              disabled={busy}
+              onChange={(e) => setFormulaLatex(e.target.value)}
+              aria-label="编辑 LaTeX 公式源码"
+            />
+          )}
+        </div>
+      )}
+
+      {cleanSource && isSuspectedFormulaGarble && (
+        <div className="quick-note-garble-banner">
+          <div className="quick-note-garble-msg">
+            <AlertTriangle size={12} />
+            <span>
+              检测到选区抽取文本疑似公式乱码
+              {canRecognizeFormula ? '，建议点上方「AI 识别公式为 LaTeX」或直接保留高清裁图' : '，已默认不写入乱码原文，保留高清裁图'}
+            </span>
+          </div>
+          <label className="quick-note-source-toggle">
+            <input
+              type="checkbox"
+              checked={includeSourceText}
+              disabled={busy}
+              onChange={(e) => setIncludeSourceText(e.target.checked)}
+            />
+            <span>仍附带抽取原文</span>
+          </label>
+        </div>
+      )}
+
+      {cleanSource && includeSourceText ? (
         <div className="quick-note-preview">
-          <p className="quick-note-preview-en" title={cleanSource}>
-            {cleanSource}
-          </p>
+          <div className="quick-note-preview-en" title={cleanSource}>
+            <InlineRichText text={cleanSource} />
+          </div>
           {cleanTrans && (
             <p className="quick-note-preview-zh" title={cleanTrans}>
               {cleanTrans}
             </p>
           )}
         </div>
-      ) : !(hasCrop && includeCrop) ? (
+      ) : !trimmedFormula && !(hasCrop && includeCrop) ? (
         <div className="quick-note-preview empty">
           <span>记录一条关联到第 {draft.pageNum} 页的灵感或批注</span>
         </div>
@@ -189,30 +406,55 @@ export const QuickNotePopover: React.FC<QuickNotePopoverProps> = ({
         ))}
       </div>
 
-      <textarea
-        ref={textareaRef}
-        className="quick-note-input"
-        rows={2}
-        value={thought}
-        disabled={busy}
-        onChange={(e) => setThought(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            void triggerManualSave();
-          }
-        }}
-        placeholder="写一句想法或结论（选填，Enter 直接保存）..."
-      />
+      <div className="quick-note-input-wrap">
+        <textarea
+          ref={textareaRef}
+          className="quick-note-input"
+          rows={2}
+          value={thought}
+          disabled={busy}
+          onChange={(e) => setThought(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void triggerManualSave();
+            }
+          }}
+          placeholder="写一句想法或结论（选填，支持右侧语音输入，Enter 直接保存）..."
+        />
+        <VoiceInputButton
+          size="sm"
+          auth={auth}
+          contextHint={paperTitle}
+          disabled={busy}
+          ariaLabel="语音输入速记想法"
+          className="quick-note-voice-btn"
+          onTranscribed={(spoken) => {
+            const { nextValue, nextCursor } = insertTextAtCursor(
+              textareaRef.current,
+              thought,
+              spoken,
+            );
+            setThought(nextValue);
+            window.requestAnimationFrame(() => {
+              const el = textareaRef.current;
+              if (el) {
+                el.focus();
+                el.setSelectionRange(nextCursor, nextCursor);
+              }
+            });
+          }}
+        />
+      </div>
 
       <div className="quick-note-actions">
-        {hasApiAvailable && cleanSource && (
+        {canAiDigest && (
           <button
             type="button"
             className="btn-quick-ai"
             disabled={busy}
             onClick={() => void triggerAiDigest()}
-            title="调用 AI 将选中段落提炼为 1-3 条精简中文要点并自动归档"
+            title="调用 AI 将选中内容/公式提炼为 1-3 条精简中文要点并自动归档"
           >
             {isAiSummarizing ? (
               <Loader2 size={13} className="spin" />

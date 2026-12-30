@@ -1,6 +1,8 @@
 """Additional reader contracts. Model usage always requires an explicit request."""
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Annotated, Literal
 
@@ -14,6 +16,8 @@ ContentKind = Literal["text", "formula", "table"]
 RecognitionMethod = Literal["windows", "vision", "manual"]
 _INK_ID_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 _IMAGE_DATA_URL_RE = re.compile(r"\Adata:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+\Z")
+_AUDIO_DATA_URL_RE = re.compile(r"\Adata:audio/(?:wav|mpeg|mp3|mp4|webm|ogg);base64,([A-Za-z0-9+/=]+)\Z")
+_MAX_AUDIO_BYTES = 4 * 1024 * 1024
 
 
 class StrictRequest(BaseModel):
@@ -185,6 +189,43 @@ class PageArea(StrictRequest):
 class RecognizeRequest(PageArea, ModelOptions):
     method: Literal["windows", "vision"] = "windows"
     language: Literal["en-US", "zh-Hans-CN"] = "en-US"
+    image_data_url: str | None = Field(default=None, max_length=6_000_000)
+
+    @field_validator("image_data_url")
+    @classmethod
+    def valid_image_data_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _IMAGE_DATA_URL_RE.match(value):
+            raise ValueError("图片数据格式无效，仅支持 png/jpeg/webp 的 base64 data URL。")
+        return value
+
+
+class SpeechTranscribeRequest(ModelOptions):
+    audio_data_url: str = Field(min_length=1, max_length=6_000_000)
+    language: str | None = Field(default=None, max_length=24)
+    context_hint: str | None = Field(default=None, max_length=300)
+
+    @field_validator("audio_data_url")
+    @classmethod
+    def valid_audio_data_url(cls, value: str) -> str:
+        match = _AUDIO_DATA_URL_RE.match(value)
+        if not match:
+            raise ValueError("音频数据格式无效，仅支持 wav/mpeg/mp3/mp4/webm/ogg 的 base64 data URL。")
+        try:
+            raw = base64.b64decode(match.group(1), validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("音频 base64 数据损坏，无法解码。") from exc
+        if not raw:
+            raise ValueError("音频内容为空。")
+        if len(raw) > _MAX_AUDIO_BYTES:
+            raise ValueError("音频大小超过 4MB 上限，请分段录音后重试。")
+        return value
+
+
+class SpeechTranscribeResponse(BaseModel):
+    text: str
+    model: str
 
 
 class SaveSupplement(PageArea):
@@ -410,11 +451,12 @@ class InkStrokeBulkDelete(StrictRequest):
     )
     page_num: int | None = Field(default=None, ge=1)
     layer: InkLayer | None = None
+    clear_all: bool = False
 
     @model_validator(mode="after")
     def require_target(self) -> InkStrokeBulkDelete:
-        if not self.stroke_ids and self.page_num is None:
-            raise ValueError("批量删除至少需要提供非空的 stroke_ids 或 page_num。")
+        if not self.clear_all and not self.stroke_ids and self.page_num is None:
+            raise ValueError("批量删除至少需要提供非空的 stroke_ids、page_num 或 clear_all=true。")
         return self
 
 

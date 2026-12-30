@@ -68,6 +68,7 @@ class ServerLlmConfig:
     available_models: list[str]
     api_key: str | None
     key_source: str | None
+    asr_model: str = "qwen3-asr-flash"
 
     @property
     def configured(self) -> bool:
@@ -165,6 +166,7 @@ def load_server_llm_config(env_file: Path | None = None) -> ServerLlmConfig:
     provider_label = get_val("PAPERLENS_LLM_PROVIDER", DEFAULT_LLM_PROVIDER) or DEFAULT_LLM_PROVIDER
     base_url = get_val("PAPERLENS_LLM_BASE_URL", "")
     default_model = get_val("PAPERLENS_LLM_MODEL", "")
+    asr_model = get_val("PAPERLENS_ASR_MODEL", "qwen3-asr-flash") or "qwen3-asr-flash"
     models_raw = get_val("PAPERLENS_LLM_AVAILABLE_MODELS", "")
 
     available_models: list[str] = []
@@ -207,6 +209,7 @@ def load_server_llm_config(env_file: Path | None = None) -> ServerLlmConfig:
         available_models=available_models,
         api_key=api_key,
         key_source=key_source,
+        asr_model=asr_model,
     )
 
 

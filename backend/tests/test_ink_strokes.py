@@ -302,6 +302,47 @@ def test_page_num_out_of_bounds_and_bulk_delete(ink_workspace):
     assert [s["id"] for s in client.get(f"/api/papers/{paper_id}/ink").json()] == ["p1_pad_1"]
 
 
+def test_bulk_delete_clear_all_layers_and_validation(ink_workspace):
+    client, _db, paper_id, other_paper_id = ink_workspace
+
+    client.post(
+        f"/api/papers/{paper_id}/ink",
+        json={
+            "strokes": [
+                _stroke(stroke_id="ca_p1_pdf", page_num=1, layer="pdf"),
+                _stroke(stroke_id="ca_p2_pdf", page_num=2, layer="pdf"),
+                _stroke(stroke_id="ca_p1_pad", page_num=1, layer="scratchpad"),
+                _stroke(stroke_id="ca_p2_pad", page_num=2, layer="scratchpad"),
+            ]
+        },
+    ).raise_for_status()
+    client.post(
+        f"/api/papers/{other_paper_id}/ink",
+        json={"strokes": [_stroke(stroke_id="ca_other_pdf", page_num=1, layer="pdf")]},
+    ).raise_for_status()
+
+    # clear_all=True with layer='pdf' deletes all pdf strokes across pages, keeps scratchpad and other paper
+    r_pdf = client.post(
+        f"/api/papers/{paper_id}/ink/bulk-delete",
+        json={"clear_all": True, "layer": "pdf"},
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.json() == {"ok": True, "deleted": 2}
+    remaining = {s["id"] for s in client.get(f"/api/papers/{paper_id}/ink").json()}
+    assert remaining == {"ca_p1_pad", "ca_p2_pad"}
+    assert len(client.get(f"/api/papers/{other_paper_id}/ink").json()) == 1
+
+    # clear_all=True without layer deletes all remaining strokes of this paper only
+    r_all = client.post(
+        f"/api/papers/{paper_id}/ink/bulk-delete",
+        json={"clear_all": True},
+    )
+    assert r_all.status_code == 200
+    assert r_all.json() == {"ok": True, "deleted": 2}
+    assert client.get(f"/api/papers/{paper_id}/ink").json() == []
+    assert len(client.get(f"/api/papers/{other_paper_id}/ink").json()) == 1
+
+
 @pytest.mark.parametrize(
     "bad_payload",
     [
@@ -346,6 +387,9 @@ def test_ink_create_validation_rejects_invalid_payloads(ink_workspace, bad_paylo
         {"stroke_ids": [], "layer": "scratchpad"},
         {"page_num": 0},
         {"page_num": 1, "extra_field": 1},
+        {"clear_all": False},
+        {"clear_all": False, "layer": "pdf"},
+        {"clear_all": False, "stroke_ids": []},
     ],
 )
 def test_ink_bulk_delete_validation_rejects_invalid_payloads(ink_workspace, bad_bulk):

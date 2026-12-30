@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.api.routes import _get_db, _get_settings, _resolve_api_config
+from app.config import load_server_llm_config
 from app.parser.references import (
     extract_paper_outline, extract_paper_references, render_page_crop_png,
 )
@@ -21,7 +22,9 @@ from app.research_models import (
     LibraryFields, ModelOptions, PaperArchiveExportResponse,
     PaperDigestRequest, PaperDigestResponse, PaperSymbolsResponse,
     RecognitionResult, RecognizeRequest, SaveSupplement,
-    SeminarBriefRequest, SeminarBriefResponse, Supplement, VocabularyEdit,
+    SeminarBriefRequest, SeminarBriefResponse,
+    SpeechTranscribeRequest, SpeechTranscribeResponse,
+    Supplement, VocabularyEdit,
     VocabularyItem, VocabularyLog,
 )
 from app.schemas import ApiConfig, OkResponse, PageSize, PaperSummary
@@ -31,6 +34,7 @@ from app.services.ingest import ensure_page_sizes
 from app.services.reading_assistant import (
     ResearchModelError, answer_question, compare_papers, generate_seminar_brief,
 )
+from app.services.speech import transcribe_audio
 from app.services.symbols import extract_paper_symbols
 from app.services.visual import recognize, windows_languages
 from app.storage import research
@@ -172,6 +176,24 @@ async def compare(request: Request, body: CompareRequest) -> CompareResponse:
     inputs = await run_in_threadpool(lambda: [(_paper(db, pid), db.body_sentences(pid)) for pid in body.paper_ids])
     try:
         return await compare_papers(inputs, model)
+    except ResearchModelError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@router.post("/speech/transcribe", response_model=SpeechTranscribeResponse)
+async def speech_transcribe(
+    request: Request, body: SpeechTranscribeRequest
+) -> SpeechTranscribeResponse:
+    settings = _get_settings(request)
+    default_asr_model = load_server_llm_config(settings.env_file).asr_model
+    config = _model(
+        request,
+        body if body.model else body.model_copy(update={"model": default_asr_model}),
+    )
+    try:
+        return await transcribe_audio(
+            config, body, default_asr_model=default_asr_model
+        )
     except ResearchModelError as exc:
         raise HTTPException(502, str(exc)) from exc
 

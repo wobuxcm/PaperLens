@@ -132,6 +132,11 @@ export interface InkStrokeBulkDeleteInput {
   stroke_ids?: string[];
   page_num?: number;
   layer?: InkLayer;
+  clear_all?: boolean;
+}
+export interface SpeechTranscribeResponse {
+  text: string;
+  model: string;
 }
 export interface SeminarSection {
   key: string;
@@ -209,8 +214,14 @@ export const clearAskHistory = (id: string) =>
 export const compare = (ids: string[], config: ModelConfig | null) =>
   json<Comparison>('/api/compare', { paper_ids: ids, use_ai: Boolean(config), ...config });
 export const languages = () => requestJson<string[]>('/api/recognition/languages');
-export const recognize = (id: string, data: Region & ModelConfig & { language: string; method: OCRMethod }) =>
+export const recognize = (
+  id: string,
+  data: Region & ModelConfig & { language: string; method: OCRMethod; image_data_url?: string },
+) =>
   json<Recognition>(base(id) + '/recognize', data);
+export const transcribeSpeech = (
+  data: ModelConfig & { audio_data_url: string; language?: string; context_hint?: string },
+) => json<SpeechTranscribeResponse>('/api/speech/transcribe', data);
 export const addSupplement = (id: string, data: Region & Recognition) =>
   json<Supplement>(base(id) + '/supplements', data);
 export const listSupplements = (id: string) => requestJson<Supplement[]>(base(id) + '/supplements');

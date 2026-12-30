@@ -55,8 +55,8 @@ def run_ocr(image: bytes, folder: Path, language: str) -> str:
 
 
 async def recognize(pdf: Path, folder: Path, body: RecognizeRequest, model: ApiConfig | None) -> RecognitionResult:
-    png = await run_in_threadpool(render_page_crop_png, pdf, body.page_num, *body.bbox, dpi=220)
     if body.method == "windows":
+        png = await run_in_threadpool(render_page_crop_png, pdf, body.page_num, *body.bbox, dpi=220)
         text = await run_in_threadpool(run_ocr, png, folder, body.language)
         return RecognitionResult(content=text, method="windows")
     if not model:
@@ -66,9 +66,24 @@ async def recognize(pdf: Path, folder: Path, body: RecognizeRequest, model: ApiC
         "formula": r"将数学公式转成可直接排版的 LaTeX，保留上下标、希腊字母、分式、矩阵和编号。多行用 aligned。不要包裹 $ 或代码围栏。",
         "table": "仅输出标准 Markdown 表格，保持原始行列、全部表头、单位和数值，空单元格留空。",
     }
-    text = await complete(model,
-        "你是精确的学术转录工具。只输出转录内容，不解释、不补写，无法辨认的部分以 [?] 标注。",
-        prompts[body.kind], image=png, max_tokens=5000)
+    system_prompt = "你是精确的学术转录工具。只输出转录内容，不解释、不补写，无法辨认的部分以 [?] 标注。"
+    if body.image_data_url:
+        text = await complete(
+            model,
+            system_prompt,
+            prompts[body.kind],
+            image_data_url=body.image_data_url,
+            max_tokens=5000,
+        )
+    else:
+        png = await run_in_threadpool(render_page_crop_png, pdf, body.page_num, *body.bbox, dpi=220)
+        text = await complete(
+            model,
+            system_prompt,
+            prompts[body.kind],
+            image=png,
+            max_tokens=5000,
+        )
     text = re.sub(r"^\s*```(?:markdown|md|latex|tex)?\s*\n|\n```\s*$", "", text, flags=re.I).strip()
     if not text:
         raise ValueError("未收到有效识别结果。")

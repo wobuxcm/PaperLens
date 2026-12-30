@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -183,6 +183,8 @@ export interface InkFloatingToolbarProps {
   currentPageNum: number;
   pageStrokeCount: number;
   scratchpadStrokeCount?: number;
+  totalPdfStrokeCount?: number;
+  totalScratchpadStrokeCount?: number;
   tool: InkActiveTool;
   penColor: string;
   highlighterColor: string;
@@ -206,15 +208,21 @@ export interface InkFloatingToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onClearPage: () => void;
+  onClearAllPdf?: () => void;
+  onClearAllPaper?: () => void;
   onCollapsedChange?: (collapsed: boolean) => void;
   onDismissTouchFallbackHint?: () => void;
   className?: string;
 }
 
+type ClearMenuTarget = 'page' | 'all_pdf' | 'all_paper';
+
 export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
   currentPageNum,
   pageStrokeCount,
   scratchpadStrokeCount = 0,
+  totalPdfStrokeCount,
+  totalScratchpadStrokeCount,
   tool,
   penColor,
   highlighterColor,
@@ -238,6 +246,8 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
   onUndo,
   onRedo,
   onClearPage,
+  onClearAllPdf,
+  onClearAllPaper,
   onCollapsedChange,
   onDismissTouchFallbackHint,
   className,
@@ -245,9 +255,15 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
   const [internalCollapsed, setInternalCollapsed] = useState<boolean>(
     () => loadInkToolbarPrefs().collapsed,
   );
-  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearMenuOpen, setClearMenuOpen] = useState(false);
+  const [pendingClearTarget, setPendingClearTarget] = useState<ClearMenuTarget | null>(null);
+  const clearWrapRef = useRef<HTMLDivElement | null>(null);
 
   const isCollapsed = controlledCollapsed ?? internalCollapsed;
+  const pdfTotalCount = totalPdfStrokeCount ?? 0;
+  const scratchpadTotalCount = totalScratchpadStrokeCount ?? 0;
+  const paperTotalCount = pdfTotalCount + scratchpadTotalCount;
+  const hasAnyInk = pageStrokeCount > 0 || pdfTotalCount > 0 || scratchpadTotalCount > 0;
 
   const setCollapsed = (next: boolean): void => {
     setInternalCollapsed(next);
@@ -268,18 +284,47 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
     });
   }, [tool, penColor, highlighterColor, widthPreset, inputMode, straightenHighlighter, inkVisible]);
 
-  // Reset pending clear confirmation when page changes or becomes empty.
+  // Reset pending clear menu when page changes, toolbar collapses, or no strokes remain.
   useEffect(() => {
-    setConfirmClear(false);
-  }, [currentPageNum, pageStrokeCount]);
+    setPendingClearTarget(null);
+    if (!hasAnyInk || isCollapsed) {
+      setClearMenuOpen(false);
+    }
+  }, [currentPageNum, hasAnyInk, isCollapsed]);
 
   useEffect(() => {
-    if (!confirmClear) {
+    if (!pendingClearTarget) {
       return;
     }
-    const timer = window.setTimeout(() => setConfirmClear(false), 3500);
+    const timer = window.setTimeout(() => setPendingClearTarget(null), 3500);
     return () => window.clearTimeout(timer);
-  }, [confirmClear]);
+  }, [pendingClearTarget]);
+
+  useEffect(() => {
+    if (!clearMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (clearWrapRef.current && target instanceof Node && !clearWrapRef.current.contains(target)) {
+        setClearMenuOpen(false);
+        setPendingClearTarget(null);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setClearMenuOpen(false);
+        setPendingClearTarget(null);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [clearMenuOpen]);
 
   const isScrollOnly = inputMode === 'scroll_only';
 
@@ -309,16 +354,43 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
     }
   };
 
-  const handleClearClick = (): void => {
-    if (pageStrokeCount <= 0) {
+  const handleClearMenuToggle = (): void => {
+    if (!hasAnyInk) {
       return;
     }
-    if (!confirmClear) {
-      setConfirmClear(true);
+    setClearMenuOpen((prev) => {
+      if (prev) {
+        setPendingClearTarget(null);
+      }
+      return !prev;
+    });
+  };
+
+  const handleClearMenuAction = (target: ClearMenuTarget): void => {
+    if (target === 'page' && pageStrokeCount <= 0) {
       return;
     }
-    setConfirmClear(false);
-    onClearPage();
+    if (target === 'all_pdf' && (pdfTotalCount <= 0 || !onClearAllPdf)) {
+      return;
+    }
+    if (target === 'all_paper' && (scratchpadTotalCount <= 0 || !onClearAllPaper)) {
+      return;
+    }
+    if (pendingClearTarget !== target) {
+      setPendingClearTarget(target);
+      return;
+    }
+    setPendingClearTarget(null);
+    setClearMenuOpen(false);
+    if (target === 'page') {
+      onClearPage();
+      return;
+    }
+    if (target === 'all_pdf') {
+      onClearAllPdf?.();
+      return;
+    }
+    onClearAllPaper?.();
   };
 
   const showStyleRow = (tool === 'pen' || tool === 'highlighter') && !isScrollOnly;
@@ -508,25 +580,80 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
               {inkVisible ? <Eye size={15} /> : <EyeOff size={15} />}
             </button>
 
-            <button
-              type="button"
-              className={`pl-ink-dock-btn ${confirmClear ? 'is-danger-confirm' : 'is-icon-only'}`}
-              disabled={pageStrokeCount <= 0}
-              onClick={handleClearClick}
-              title={
-                pageStrokeCount > 0
-                  ? confirmClear
-                    ? `再次点击确认清空第 ${currentPageNum} 页的 ${pageStrokeCount} 条笔迹`
-                    : `清空第 ${currentPageNum} 页手写笔迹 (${pageStrokeCount})`
-                  : `第 ${currentPageNum} 页暂无笔迹`
-              }
-              aria-label={confirmClear ? `确认清空第 ${currentPageNum} 页` : '清空本页墨迹'}
-            >
-              <Trash2 size={14} />
-              {confirmClear && (
-                <span className="pl-ink-clear-text">确认清 P.{currentPageNum}?</span>
+            <div className="pl-ink-clear-wrap" ref={clearWrapRef}>
+              <button
+                type="button"
+                className={`pl-ink-dock-btn is-icon-only ${clearMenuOpen ? 'is-danger-active' : ''}`}
+                disabled={!hasAnyInk}
+                aria-expanded={clearMenuOpen}
+                aria-haspopup="menu"
+                onClick={handleClearMenuToggle}
+                title={hasAnyInk ? '清空手写墨迹选项' : '当前暂无可清空的笔迹'}
+                aria-label="清空手写墨迹"
+              >
+                <Trash2 size={14} />
+              </button>
+
+              {clearMenuOpen && (
+                <div className="pl-ink-clear-menu" role="menu" aria-label="清空手写墨迹选项">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`pl-ink-clear-menu-item ${
+                      pendingClearTarget === 'page' ? 'is-confirm' : ''
+                    }`}
+                    disabled={pageStrokeCount <= 0}
+                    onClick={() => handleClearMenuAction('page')}
+                  >
+                    <span className="pl-ink-clear-menu-item-label">
+                      {pendingClearTarget === 'page'
+                        ? `再次点击确认清 P.${currentPageNum}`
+                        : `清空当前页 P.${currentPageNum}`}
+                    </span>
+                    <span className="pl-ink-clear-menu-badge">{pageStrokeCount}</span>
+                  </button>
+
+                  {onClearAllPdf && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`pl-ink-clear-menu-item is-danger ${
+                        pendingClearTarget === 'all_pdf' ? 'is-confirm' : ''
+                      }`}
+                      disabled={pdfTotalCount <= 0}
+                      onClick={() => handleClearMenuAction('all_pdf')}
+                    >
+                      <span className="pl-ink-clear-menu-item-label">
+                        {pendingClearTarget === 'all_pdf'
+                          ? `再次点击确认清空整篇 (${pdfTotalCount})`
+                          : '清空整篇 PDF 笔迹'}
+                      </span>
+                      <span className="pl-ink-clear-menu-badge">{pdfTotalCount}</span>
+                    </button>
+                  )}
+
+                  {onClearAllPaper && scratchpadTotalCount > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={`pl-ink-clear-menu-item is-danger ${
+                        pendingClearTarget === 'all_paper' ? 'is-confirm' : ''
+                      }`}
+                      onClick={() => handleClearMenuAction('all_paper')}
+                    >
+                      <span className="pl-ink-clear-menu-item-label">
+                        {pendingClearTarget === 'all_paper'
+                          ? `再次点击确认清空全部 (${paperTotalCount})`
+                          : `清空整篇（含草稿纸）`}
+                      </span>
+                      <span className="pl-ink-clear-menu-badge">共 {paperTotalCount} 笔</span>
+                    </button>
+                  )}
+
+                  <div className="pl-ink-clear-menu-hint">清空后可点击撤销恢复</div>
+                </div>
               )}
-            </button>
+            </div>
 
             <span className="pl-ink-divider" aria-hidden="true" />
 

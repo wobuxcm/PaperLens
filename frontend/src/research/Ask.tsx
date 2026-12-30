@@ -26,8 +26,18 @@ import {
   type Evidence,
 } from './api';
 import type { PaperTools } from './ResearchTools';
-import { Busy, Dialog, ErrorLine, ModelHint } from './Shared';
-import { WithMath } from './MathContent';
+import {
+  Busy,
+  DEFAULT_DOCK_STORAGE_KEY,
+  Dialog,
+  ErrorLine,
+  ModelHint,
+  loadDockPrefs,
+  type DockMode,
+} from './Shared';
+import { renderMarkdownNodes } from '../utils/markdown';
+import { VoiceInputButton } from '../components/VoiceInputButton';
+import { insertTextAtCursor } from '../utils/voiceRecorder';
 
 function symbols(text: string) {
   const found = text.match(/[\u0370-\u03ff](?:_\w+)?|\b[A-Z][a-z]?[A-Z][a-zA-Z0-9]*\b|\b[A-Za-z](?:_\w+|\d+)?\b/g) ?? [];
@@ -107,18 +117,22 @@ export function Ask({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
 
+  const [dockMode, setDockMode] = useState<DockMode>(() => loadDockPrefs(DEFAULT_DOCK_STORAGE_KEY, true).mode);
+  const isDocked = dockMode === 'docked';
+
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(() => target.historyId ?? null);
   const [followUpBase, setFollowUpBase] = useState<AskHistoryItem | null>(null);
   const [detachedFromTarget, setDetachedFromTarget] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'all' | 'page'>('all');
   const [historyOpen, setHistoryOpen] = useState(() => (
-    isDesktopViewport() && (Boolean(target.historyId) || askHistory.length > 0)
+    !isDocked && isDesktopViewport() && (Boolean(target.historyId) || askHistory.length > 0)
   ));
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
 
   const prevTargetRef = useRef(target);
+  const questionInputRef = useRef<HTMLInputElement | null>(null);
   const hasAutoOpenedDesktopHistoryRef = useRef(historyOpen);
   const userToggledHistoryRef = useRef(false);
 
@@ -146,16 +160,19 @@ export function Ask({
     setConfirmClear(false);
     if (target.historyId) {
       setSelectedHistoryId(target.historyId);
-      if (isDesktopViewport() && !userToggledHistoryRef.current) {
+      if (!isDocked && isDesktopViewport() && !userToggledHistoryRef.current) {
         setHistoryOpen(true);
+      } else if (isDocked) {
+        setHistoryOpen(false);
       }
     } else {
       setSelectedHistoryId(null);
     }
-  }, [target, auth, page]);
+  }, [target, auth, page, isDocked]);
 
   useEffect(() => {
     if (
+      !isDocked &&
       !userToggledHistoryRef.current &&
       !hasAutoOpenedDesktopHistoryRef.current &&
       isDesktopViewport() &&
@@ -165,7 +182,7 @@ export function Ask({
       hasAutoOpenedDesktopHistoryRef.current = true;
       setHistoryOpen(true);
     }
-  }, [askHistory.length, initialHasDraftContext, target.historyId]);
+  }, [askHistory.length, initialHasDraftContext, isDocked, target.historyId]);
 
   const activeItem = useMemo(
     () => (selectedHistoryId ? askHistory.find(item => item.id === selectedHistoryId) ?? null : null),
@@ -214,6 +231,16 @@ export function Ask({
     setHistoryOpen(prev => !prev);
   };
 
+  const handleDockModeChange = (nextMode: DockMode) => {
+    setDockMode(nextMode);
+    if (nextMode === 'docked') {
+      setHistoryOpen(false);
+    } else if (isDesktopViewport() && askHistory.length > 0 && !userToggledHistoryRef.current) {
+      hasAutoOpenedDesktopHistoryRef.current = true;
+      setHistoryOpen(true);
+    }
+  };
+
   const startNewQuestion = () => {
     setSelectedHistoryId(null);
     setFollowUpBase(null);
@@ -226,6 +253,9 @@ export function Ask({
     setResponse(null);
     setAsked('');
     resetInteractionFlags();
+    if (isDocked) {
+      setHistoryOpen(false);
+    }
   };
 
   const selectHistoryItem = (item: AskHistoryItem) => {
@@ -233,7 +263,7 @@ export function Ask({
     setFollowUpBase(null);
     setDetachedFromTarget(false);
     resetInteractionFlags();
-    if (!isDesktopViewport()) {
+    if (isDocked || !isDesktopViewport()) {
       userToggledHistoryRef.current = true;
       setHistoryOpen(false);
     }
@@ -292,7 +322,7 @@ export function Ask({
         onAskHistoryCreated?.(res.history_item);
         setSelectedHistoryId(res.history_item.id);
         setFollowUpBase(null);
-        if (isDesktopViewport() && !userToggledHistoryRef.current) {
+        if (!isDocked && isDesktopViewport() && !userToggledHistoryRef.current) {
           setHistoryOpen(true);
         }
       }
@@ -416,8 +446,11 @@ export function Ask({
       preventClose={saving || Boolean(deletingId) || clearing}
       size={`ask ${historyOpen ? 'ask-with-history' : ''}`}
       actions={headerActions}
+      dockable
+      defaultDocked
+      onDockModeChange={handleDockModeChange}
     >
-      <div className={`pl-ask-layout ${historyOpen ? 'with-history' : ''}`}>
+      <div className={`pl-ask-layout ${historyOpen ? 'with-history' : ''} ${isDocked ? 'is-docked' : ''}`.trim()}>
         {historyOpen && (
           <aside className="pl-ask-history" aria-label="问答历史记录">
             <div className="pl-ask-history-head">
@@ -655,7 +688,7 @@ export function Ask({
               )}
 
               <div className="pl-answer pl-ask-detail-answer">
-                <div className="pl-pre"><WithMath text={activeItem.answer} /></div>
+                <div className="pl-md-body">{renderMarkdownNodes(activeItem.answer)}</div>
 
                 <details className="pl-relay">
                   <summary>复制提问材料，粘贴外部 AI 回答</summary>
@@ -782,23 +815,50 @@ export function Ask({
                 <form className="pl-query" onSubmit={e => { e.preventDefault(); void execute(false); }}>
                   <label className="pl-field">
                     <span>{define ? '要查的符号、缩写或术语' : followUpBase ? '你的追问' : '你的问题'}</span>
-                    <input
-                      data-initial-focus
-                      required={define || !canAskWithoutQuestion}
-                      value={question}
-                      disabled={busy}
-                      maxLength={define ? 80 : 1000}
-                      onChange={e => setQuestion(e.target.value)}
-                      placeholder={
-                        define
-                          ? '例如 λ、DoLP、x_0'
-                          : followUpBase
-                            ? '例如，能否把第二步推导再展开？'
-                            : effectiveAnnotatedImage
-                              ? '可补充提问，留空直接点「AI 解答」即可识别图中的圈画或手写公式'
-                              : '例如，这里如何定义相对粗糙度？'
-                      }
-                    />
+                    <div className="pl-query-input-row">
+                      <input
+                        ref={questionInputRef}
+                        data-initial-focus
+                        required={define || !canAskWithoutQuestion}
+                        value={question}
+                        disabled={busy}
+                        maxLength={define ? 80 : 1000}
+                        onChange={e => setQuestion(e.target.value)}
+                        placeholder={
+                          define
+                            ? '例如 λ、DoLP、x_0'
+                            : followUpBase
+                              ? '例如，能否把第二步推导再展开？'
+                              : effectiveAnnotatedImage
+                                ? '可补充提问，留空直接点「AI 解答」即可识别图中的圈画或手写公式'
+                                : '例如，这里如何定义相对粗糙度？'
+                        }
+                      />
+                      <VoiceInputButton
+                        size="sm"
+                        auth={auth}
+                        contextHint={paper.title}
+                        disabled={busy}
+                        ariaLabel={define ? '语音输入要查的符号或术语' : '语音输入问题'}
+                        onTranscribed={(spoken) => {
+                          const maxLen = define ? 80 : 1000;
+                          const { nextValue, nextCursor } = insertTextAtCursor(
+                            questionInputRef.current,
+                            question,
+                            spoken,
+                          );
+                          setQuestion(nextValue.slice(0, maxLen));
+                          window.requestAnimationFrame(() => {
+                            const inputEl = questionInputRef.current;
+                            if (inputEl) {
+                              inputEl.focus();
+                              const pos = Math.min(nextCursor, maxLen);
+                              inputEl.setSelectionRange(pos, pos);
+                            }
+                          });
+                        }}
+                      />
+                    </div>
                   </label>
                   <button type="submit" className="pl-secondary" disabled={busy}>
                     <Search size={15} />
@@ -851,7 +911,7 @@ export function Ask({
                     )}
                   </div>
                   <p className="pl-asked">{asked}</p>
-                  <div className="pl-pre"><WithMath text={response.answer} /></div>
+                  <div className="pl-md-body">{renderMarkdownNodes(response.answer)}</div>
                   <details className="pl-relay">
                     <summary>复制提问材料，粘贴外部 AI 回答</summary>
                     <p>复制前请核对材料。只有你粘贴到其他服务时，内容才会离开 PaperLens。</p>

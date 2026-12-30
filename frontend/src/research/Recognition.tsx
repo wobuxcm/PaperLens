@@ -5,6 +5,8 @@ import { addSupplement, deleteSupplement, errorText, languages, listSupplements,
 import type { PaperTools } from './ResearchTools';
 import { Busy, Dialog, ErrorLine } from './Shared';
 import MathContent from './MathContent';
+import { VoiceInputButton } from '../components/VoiceInputButton';
+import { insertTextAtCursor } from '../utils/voiceRecorder';
 
 const full: Box = [0, 0, 1, 1];
 const names = { text: '正文', formula: '公式', table: '表格' };
@@ -78,6 +80,7 @@ export function Recognition({ paper, page: current, target, auth, onClose, onSet
   const [available, setAvailable] = useState<string[] | null>(null);
   const [model, setModel] = useState(auth?.model || '');
   const [result, setResult] = useState('');
+  const resultTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [method, setMethod] = useState<OCRMethod>('manual');
   const [busy, setBusy] = useState('');
   const [savedId, setSavedId] = useState('');
@@ -143,6 +146,7 @@ export function Recognition({ paper, page: current, target, auth, onClose, onSet
   };
   return <Dialog title="高级解析" icon={<ScanLine size={19}/>} size="wide"
     description="扫描页、复杂公式与跨栏表格 · 校对后才追加，不覆盖原文或已有译文"
+    dockable defaultDocked
     onClose={() => { if (confirm()) onClose(); }} preventClose={Boolean(busy)}>
     <div className="pl-body pl-visual">
       <section className="pl-original">
@@ -185,8 +189,36 @@ export function Recognition({ paper, page: current, target, auth, onClose, onSet
             <small>使用 API 设置中的服务。仅发送{isFull?'当前整页':'框选区域'}图片，可能产生费用。请确认该模型支持图片。</small>
           </> : <p>自动识别复杂公式和表格需要支持图片的模型。也可以在下方手工粘贴结果。 <button className="pl-link" onClick={() => { if (confirm()) onSettings(); }}>API 设置</button></p>}
         </details>
-        <label className="pl-field"><span>识别结果与人工校对 <small>{result ? labels[method] : ''}</small></span>
-          <textarea rows={7} value={result} maxLength={30000} disabled={!!busy} onChange={e => {
+        <label className="pl-field">
+          <span className="pl-field-head-row">
+            <span>识别结果与人工校对 <small>{result ? labels[method] : ''}</small></span>
+            <VoiceInputButton
+              size="sm"
+              auth={auth}
+              contextHint={paper.title}
+              disabled={Boolean(busy)}
+              ariaLabel="语音输入识别校对内容"
+              onTranscribed={(spoken) => {
+                const { nextValue, nextCursor } = insertTextAtCursor(
+                  resultTextareaRef.current,
+                  result,
+                  spoken,
+                );
+                setResult(nextValue.slice(0, 30000));
+                setSavedId('');
+                setCardSaved(false);
+                window.requestAnimationFrame(() => {
+                  const el = resultTextareaRef.current;
+                  if (el) {
+                    el.focus();
+                    const pos = Math.min(nextCursor, 30000);
+                    el.setSelectionRange(pos, pos);
+                  }
+                });
+              }}
+            />
+          </span>
+          <textarea ref={resultTextareaRef} rows={7} value={result} maxLength={30000} disabled={!!busy} onChange={e => {
             setResult(e.target.value); setSavedId(''); setCardSaved(false);
           }} placeholder={kind==='text'?'可直接粘贴 OCR 文本，段落之间留空行。':kind==='formula'?'输入 LaTeX 公式，例如 E = mc^2':'输入含表头和分隔行的 Markdown 表格'}/>
         </label>

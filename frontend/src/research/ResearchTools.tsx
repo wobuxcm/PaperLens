@@ -1,11 +1,15 @@
 import type { PaperSummary } from '../types/paper';
-import type { AskHistoryItem, GlobalSearchHit, Jump, ModelConfig, SaveCard, ToolTarget } from './api';
+import type { AskHistoryItem, GlobalSearchHit, Jump, ModelConfig, Panel, SaveCard, ToolTarget } from './api';
 import { Ask } from './Ask';
 import { Vocabulary } from './Vocabulary';
 import { Compare } from './Compare';
 import { Recognition } from './Recognition';
 import { SeminarBrief } from './SeminarBrief';
 import { GlobalSearch } from './GlobalSearch';
+
+export function isDockableToolPanel(panel: Panel): boolean {
+  return panel === 'ask' || panel === 'recognition';
+}
 
 export interface ToolProps {
   target: ToolTarget;

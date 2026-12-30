@@ -162,6 +162,7 @@ interface PdfOverlayViewProps {
   onUpdateInkStrokes?: (nextStrokes: InkStrokeItem[], prevStrokes: InkStrokeItem[]) => void;
   onDeleteInkStrokes?: (strokeIds: string[]) => void;
   onClearInkPage?: (pageNum: number, layer: InkLayer) => void;
+  onClearAllInk?: (layer?: InkLayer) => void;
   onUndoInk?: () => void;
   onRedoInk?: () => void;
   onLassoAction?: (
@@ -1429,6 +1430,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   onUpdateInkStrokes,
   onDeleteInkStrokes,
   onClearInkPage,
+  onClearAllInk,
   onUndoInk,
   onRedoInk,
   onLassoAction,
@@ -2875,6 +2877,18 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
         .length,
     [inkStrokes, currentVisiblePage],
   );
+  const { totalPdfStrokeCount, totalScratchpadStrokeCount } = useMemo(() => {
+    let pdfCount = 0;
+    let scratchpadCount = 0;
+    for (const s of inkStrokes) {
+      if (s.layer === 'scratchpad') {
+        scratchpadCount += 1;
+      } else {
+        pdfCount += 1;
+      }
+    }
+    return { totalPdfStrokeCount: pdfCount, totalScratchpadStrokeCount: scratchpadCount };
+  }, [inkStrokes]);
 
   // Group highlights by page for O(1) lookup per page layer
   const safeHighlights = highlights ?? [];
@@ -4182,6 +4196,8 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           currentPageNum={currentVisiblePage}
           pageStrokeCount={currentPagePdfStrokeCount}
           scratchpadStrokeCount={currentPageScratchpadStrokeCount}
+          totalPdfStrokeCount={totalPdfStrokeCount}
+          totalScratchpadStrokeCount={totalScratchpadStrokeCount}
           tool={inkTool}
           penColor={inkPenColor}
           highlighterColor={inkHighlighterColor}
@@ -4205,6 +4221,8 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           onUndo={() => onUndoInk?.()}
           onRedo={() => onRedoInk?.()}
           onClearPage={() => onClearInkPage?.(currentVisiblePage, 'pdf')}
+          onClearAllPdf={onClearAllInk ? () => onClearAllInk('pdf') : undefined}
+          onClearAllPaper={onClearAllInk ? () => onClearAllInk() : undefined}
           onCollapsedChange={onInkToolbarCollapsedChange}
           onDismissTouchFallbackHint={onDismissInkTouchFallbackHint}
         />
