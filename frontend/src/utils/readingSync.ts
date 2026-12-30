@@ -1,34 +1,30 @@
 import { ApiError, updateReadingState } from '../api/client';
-import type { ReadingStateItem, ReadingStateUpdateRequest as Patch } from '../types/paper';
+import type { ActiveView, ReadingStateItem, ReadingStateUpdateRequest as Patch } from '../types/paper';
 
 const outboxKey = (id: string) => `paperlens_pending_read_v2_${id}`;
 
+export function normalizeActiveView(view: unknown): ActiveView {
+  return view === 'pdf' ? 'pdf' : 'bilingual';
+}
+
 function merge(a: Patch, b: Patch): Patch {
-  const merged = { ...a, ...b };
-  const additions = [...new Set([
-    ...(b.pdf_scratched_word_ids !== undefined ? [] : a.add_pdf_scratched_word_ids ?? []),
-    ...(b.add_pdf_scratched_word_ids ?? []),
-  ])];
-  if (additions.length) merged.add_pdf_scratched_word_ids = additions;
-  else delete merged.add_pdf_scratched_word_ids;
-  return merged;
+  return { ...a, ...b };
 }
 
 export function pendingRead(id: string): Patch {
   try {
-    const value = JSON.parse(localStorage.getItem(outboxKey(id)) || '{}') as Patch;
+    const value = JSON.parse(localStorage.getItem(outboxKey(id)) || '{}') as Record<string, unknown>;
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
     const clean: Patch = {};
-    if (Number.isInteger(value.last_page_num) && (value.last_page_num ?? 0) > 0) clean.last_page_num = value.last_page_num;
+    if (typeof value.last_page_num === 'number' && Number.isInteger(value.last_page_num) && value.last_page_num > 0) {
+      clean.last_page_num = value.last_page_num;
+    }
     if (
       value.last_active_view === 'pdf' ||
-      value.last_active_view === 'reflow' ||
-      value.last_active_view === 'bilingual'
+      value.last_active_view === 'bilingual' ||
+      value.last_active_view === 'reflow'
     ) {
-      clean.last_active_view = value.last_active_view;
-    }
-    for (const key of ['pdf_scratched_word_ids', 'add_pdf_scratched_word_ids'] as const) {
-      if (Array.isArray(value[key])) clean[key] = value[key].filter((word) => typeof word === 'string').slice(0, 20000);
+      clean.last_active_view = normalizeActiveView(value.last_active_view);
     }
     return clean;
   } catch {
@@ -44,8 +40,11 @@ type Job = {
   failed?: boolean;
 };
 
-// Each document has its own serial queue. A new scratch adds IDs, only an
-// explicit reset replaces the list. Unacknowledged changes survive a reload.
+export interface NormalizedReadingState extends Omit<ReadingStateItem, 'last_active_view'> {
+  last_active_view: ActiveView;
+}
+
+// Each document has its own serial queue. Unacknowledged page/view changes survive a reload.
 export class ReadingSync {
   private jobs = new Map<string, Job>();
   private closed = new Set<string>();
@@ -63,20 +62,14 @@ export class ReadingSync {
     } catch { /* Private mode still sends directly to the local server. */ }
   }
 
-  restore(id: string, server: ReadingStateItem, legacy: string[]): ReadingStateItem {
+  restore(id: string, server: ReadingStateItem): NormalizedReadingState {
     const job = this.jobs.get(id);
     const local = job ? merge(job.sending ?? {}, job.pending) : pendingRead(id);
-    if (!server.updated_at && legacy.length && local.pdf_scratched_word_ids === undefined) {
-      local.add_pdf_scratched_word_ids = [...new Set([...legacy, ...(local.add_pdf_scratched_word_ids ?? [])])];
-    }
     if (!job && Object.keys(local).length) this.queue(id, local, 0);
     return {
       ...server,
       ...local,
-      pdf_scratched_word_ids: [...new Set([
-        ...(local.pdf_scratched_word_ids ?? server.pdf_scratched_word_ids),
-        ...(local.add_pdf_scratched_word_ids ?? []),
-      ])],
+      last_active_view: normalizeActiveView(local.last_active_view ?? server.last_active_view),
     };
   }
 

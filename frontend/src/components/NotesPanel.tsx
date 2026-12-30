@@ -909,7 +909,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                     <p className="notes-cards-empty-title">暂无荧光高亮标注</p>
                     <ul>
                       <li>
-                        在视图 A 工具栏点击 <strong>「荧光高亮」</strong>，选择颜色后直接在 PDF 页面拖框标注
+                        在原版 PDF 或双语对照工具栏点击 <strong>「荧光高亮」</strong>，选择颜色后直接在 PDF 页面拖框标注
                       </li>
                       <li>
                         点击高亮块可补写附注、切换 4 种颜色，或一键<strong>「记入笔记」</strong>生成双向跳转卡片

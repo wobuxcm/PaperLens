@@ -8,15 +8,11 @@
    -------------------------------------------------------------------------- */
 
 .app-shell {
-  --zen-topbar-h: 85px;
-}
-
-.app-shell.bilingual-active {
   --zen-topbar-h: 47px;
 }
 
 /* Keep TopBar Row 1 dropdown above SearchBarPopover (56) and subbars (20) */
-.app-shell.bilingual-active .top-bar {
+.app-shell .top-bar {
   z-index: 60;
 }
 
@@ -35,12 +31,12 @@
   overflow: hidden;
 }
 
-.app-shell.bilingual-active .top-bar-row {
+.app-shell .top-bar-row {
   gap: 8px;
   padding: 0 12px;
 }
 
-.app-shell.bilingual-active .top-bar-right {
+.app-shell .top-bar-right {
   gap: 6px;
 }
 

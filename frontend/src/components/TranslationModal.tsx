@@ -283,7 +283,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
         fileName
           ? `文件「${fileName}」已通过智能对齐导入 ${result.updated_count} 句`
           : `已通过智能对齐导入 ${result.updated_count} 句`,
-        `其中 ${lowConfidenceIds.length} 句置信度偏低，已在视图 B 标黄，点击下方编号可定位微调。`,
+        `其中 ${lowConfidenceIds.length} 句置信度偏低，已在双语对照中标黄，点击下方编号可定位微调。`,
       );
       return;
     }
@@ -294,7 +294,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
         fileName
           ? `文件「${fileName}」已智能对齐导入 ${result.updated_count} 句`
           : `全部 ${result.updated_count} 句译文已通过智能对齐导入`,
-        '未检测到低置信度句，视图 A 与视图 B 已同步就绪。',
+        '未检测到低置信度句，双语对照译文已同步就绪。',
       );
       return;
     }
@@ -318,8 +318,8 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
       if (!target || target.getClientRects().length === 0) {
         onNotify(
           'info',
-          `请切至视图 B 查看标黄句子（${seqId}）`,
-          '当前未处于「句句精读视图 B」，切至视图 B 后可直接点击琥珀色「低置信度 · 待校对」徽章微调。',
+          `请切至「双语对照」查看标黄句子（${seqId}）`,
+          '当前未处于「双语对照」视图，切至双语对照后可直接点击对应译文微调。',
         );
         return;
       }
@@ -378,7 +378,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
       onNotify(
         'success',
         '示例中文译文已应用',
-        `成功填充 ${result.updated_count}/${result.total_sentences} 句，视图 A 与视图 B 已同步就绪！`,
+        `成功填充 ${result.updated_count}/${result.total_sentences} 句，双语对照译文已同步就绪！`,
       );
       onClose();
     } catch (err: unknown) {
@@ -426,7 +426,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
         onNotify(
           'success',
           maxSentences ? `试翻完成：已更新 ${res.updated_count} 句` : `翻译完成：已更新 ${res.updated_count} 句`,
-          `模型：${activeServerModel || llmStatus?.default_model || '默认模型'} · 视图 A 与视图 B 已同步就绪`,
+          `模型：${activeServerModel || llmStatus?.default_model || '默认模型'} · 双语对照译文已同步就绪`,
         );
       }
     } catch (err: unknown) {
@@ -499,8 +499,8 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
       await onPaperUpdated();
       onNotify(
         'success',
-        '成品中文 PDF 已挂载为视图 A 底层',
-        `文件「${file.name}」已绑定，可在「原版 PDF 透视视图 A」中使用聚光灯或刮刮乐直接透视！`,
+        '成品中文 PDF 已挂载',
+        `文件「${file.name}」已绑定，可在「双语对照 → 双 PDF 并排」中与原版 PDF 同步对照！`,
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '挂载中文 PDF 失败';
@@ -515,7 +515,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
     try {
       await unmountTranslatedPdf(paper.id);
       await onPaperUpdated();
-      onNotify('info', '已移除挂载的成品中文 PDF', '视图 A 将继续使用统一坐标译文叠加层。');
+      onNotify('info', '已移除挂载的成品中文 PDF', '双语对照将继续使用结构化中文译文面板。');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '移除挂载 PDF 失败';
       onNotify('error', '移除失败', msg);
@@ -553,7 +553,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
               <h2>翻译</h2>
               <p>
                 当前论文：{paper.title}（已译 {paper.translated_sentences}/{paper.total_sentences}{' '}
-                句 · 视图 A/B 共享同一份译文）
+                句）
               </p>
             </div>
           </div>
@@ -782,7 +782,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
                           </span>
                         </div>
                         <p className="low-confidence-ids-desc">
-                          系统已自动启发式对齐，但以下句子句数/长度差异较大，已在视图 B 中标黄，点击编号可定位核对微调：
+                          系统已自动启发式对齐，但以下句子句数/长度差异较大，已在双语对照中标黄，点击编号可定位核对微调：
                         </p>
                         <div className="low-confidence-pill-list">
                           {reportLowConfidenceIds.map((id) => (
@@ -791,7 +791,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
                               type="button"
                               className="low-confidence-id-pill"
                               onClick={() => handleLocateSentence(id)}
-                              title={`关闭弹窗并定位到视图 B 中的 ${id} 核对微调`}
+                              title={`关闭弹窗并定位到 ${id} 核对微调`}
                             >
                               <span>{id}</span>
                               <Crosshair size={11} />
@@ -1356,11 +1356,10 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
           {activeTab === 'mount_pdf' && (
             <div className="relay-stack">
               <div className="mount-pdf-info">
-                <strong>挂载成品中文 PDF（视图 A 可选增强底图）</strong>
+                <strong>挂载成品中文 PDF（双语对照 → 双 PDF 并排）</strong>
                 <p>
                   如果你已用 BabelDOC、PDFMathTranslate、沉浸式翻译等工具生成了整篇保留排版的中文
-                  PDF，可在此挂载作为「原版 PDF 透视视图 A」的底层。聚光灯与刮刮乐将直接透视这份成品中文
-                  PDF，且不影响视图 B 的逐句译文与笔记。
+                  PDF，可在此挂载，在「双语对照」中切换到「双 PDF 并排」模式与原版英文 PDF 左右同步对照，且不影响原有逐句译文与笔记。
                 </p>
               </div>
 
@@ -1369,7 +1368,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
                   <div className="mounted-pdf-meta">
                     <FileCheck2 size={20} className="mounted-icon" />
                     <div>
-                      <strong>已挂载成品中文 PDF 底图</strong>
+                      <strong>已挂载成品中文 PDF</strong>
                       <span>路径：{paper.translated_pdf_url}</span>
                     </div>
                   </div>
@@ -1382,7 +1381,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
                         onClose();
                       }}
                     >
-                      切换到视图 A 体验
+                      切换到双语对照查看
                     </button>
                     <button
                       type="button"
@@ -1452,7 +1451,7 @@ export const TranslationModal: React.FC<TranslationModalProps> = ({
               <p>
                 如果你加载的是内置示例论文（
                 <em>Achromatic Dielectric Metalens for Broadband Near-Infrared Focusing</em>
-                ），点击下方按钮即可直接载入人工校对级别的逐句中文译文，在「原版 PDF 透视视图 A」与「句句精读视图 B」同步体验全部三种模式。
+                ），点击下方按钮即可直接载入人工校对级别的逐句中文译文，在「双语对照」视图中体验中英同步精读与单句词典直注。
               </p>
               <button
                 type="button"

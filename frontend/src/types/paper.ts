@@ -96,7 +96,7 @@ export interface NoteItem {
 export interface ReadingStateItem {
   paper_id: string;
   last_page_num: number;
-  last_active_view: ActiveView;
+  last_active_view: ActiveView | 'reflow';
   pdf_scratched_word_ids: string[];
   updated_at: string | null;
 }
@@ -501,7 +501,7 @@ export interface ApiSettings {
   useApiForGloss: boolean;
 }
 
-export type ActiveView = 'reflow' | 'pdf' | 'bilingual';
+export type ActiveView = 'pdf' | 'bilingual';
 
 export type BilingualLayoutMode = 'pdf_split' | 'row_aligned' | 'dual_pdf';
 
@@ -526,8 +526,6 @@ export interface BilingualPrefs {
   cropMargins: boolean;
   zhFontSize: number;
 }
-
-export type ReadingMode = 'browse' | 'spotlight' | 'scratch' | 'gloss';
 
 export type ToastKind = 'success' | 'error' | 'info' | 'warning';
 

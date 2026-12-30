@@ -7,9 +7,7 @@ import {
   Check,
   ChevronDown,
   Columns2,
-  Eye,
   FileSearch,
-  Languages,
   Loader2,
   Maximize2,
   Minimize2,
@@ -17,20 +15,16 @@ import {
   NotebookPen,
   MessageCircleQuestion,
   ScanLine,
-  Paintbrush,
   PanelLeft,
   Pin,
   Presentation,
-  RotateCcw,
-  ScanEye,
   Search,
   Sigma,
-  SlidersHorizontal,
   Sparkles,
   Sun,
   Tablet,
 } from 'lucide-react';
-import type { ActiveView, PaperSummary, ReadingMode, ReadingTheme } from '../types/paper';
+import type { ActiveView, PaperSummary, ReadingTheme } from '../types/paper';
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ReadingTheme; label: string; desc: string }> = [
   { value: 'paper', label: '素纸', desc: '明亮学术白纸，高清晰度' },
@@ -47,8 +41,6 @@ const THEME_LABELS: Record<ReadingTheme, string> = {
 export interface TopBarProps {
   paper: PaperSummary | null;
   activeView: ActiveView;
-  mode: ReadingMode;
-  spotlightRadius: number;
   sidebarOpen: boolean;
   notesOpen: boolean;
   onToggleSidebar: () => void;
@@ -61,13 +53,8 @@ export interface TopBarProps {
   isExportingArchive?: boolean;
   onJump: (page: number) => void;
   onViewChange: (view: ActiveView) => void;
-  onModeChange: (mode: ReadingMode) => void;
-  onSpotlightRadiusChange: (radius: number) => void;
-  onResetReveals: () => Promise<void>;
   onOpenTranslationModal: () => void;
   onOpenIpadModal: () => void;
-  isResettingReveals: boolean;
-  pdfScratchedWordCount?: number;
   currentPageNum?: number;
   searchOpen?: boolean;
   onToggleSearch?: () => void;
@@ -89,8 +76,6 @@ export interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   paper,
   activeView,
-  mode,
-  spotlightRadius,
   sidebarOpen,
   notesOpen,
   onToggleSidebar,
@@ -103,13 +88,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   isExportingArchive = false,
   onJump,
   onViewChange,
-  onModeChange,
-  onSpotlightRadiusChange,
-  onResetReveals,
   onOpenTranslationModal,
   onOpenIpadModal,
-  isResettingReveals,
-  pdfScratchedWordCount = 0,
   currentPageNum,
   searchOpen = false,
   onToggleSearch,
@@ -135,10 +115,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   const themeMenuRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
-    if (activeView !== 'bilingual' || !paper) {
+    if (!paper) {
       setStudyMenuOpen(false);
     }
-  }, [activeView, paper]);
+  }, [paper]);
 
   React.useEffect(() => {
     if (!studyMenuOpen) {
@@ -200,7 +180,6 @@ export const TopBar: React.FC<TopBarProps> = ({
       onMouseEnter={onChromePointerEnter}
       onMouseLeave={onChromePointerLeave}
     >
-      {/* Row 1: Brand + Paper Crumb + View A/B Switcher + External AI Relay + iPad/Offline + Notes */}
       <div className="top-bar-row top-bar-primary">
         <div className="top-bar-left">
           <button
@@ -248,8 +227,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           title="点击输入页码回车跳转（快捷键 [ 上一页 / ] 下一页）" onClick={() => { setDraftPage(String(currentPageNum)); setEditingPage(true); }}>
           P.{currentPageNum} / {paper.page_count}
         </button>)}
+
         <div className="top-bar-right">
-          {/* Active View Switcher: View A (Original PDF Overlay) <-> View B (Reflow Sentence Reader) */}
+          {/* Active View Switcher: Original PDF <-> Bilingual */}
           <div className="view-switcher" role="tablist" aria-label="论文视图切换">
             <button
               type="button"
@@ -258,21 +238,10 @@ export const TopBar: React.FC<TopBarProps> = ({
               className={`view-pill ${activeView === 'pdf' ? 'active' : ''}`}
               disabled={!paper}
               onClick={() => onViewChange('pdf')}
-              title="原版 PDF 双层坐标透视画布（保留原图与公式）"
+              title="原版 PDF 精读画布（高清原页、手写墨迹、高亮与速记）"
             >
               <FileSearch size={13} />
-              <span>原版 PDF</span> A
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeView === 'reflow'}
-              className={`view-pill ${activeView === 'reflow' ? 'active' : ''}`}
-              onClick={() => onViewChange('reflow')}
-              title="双层逐句对齐重排精读画布"
-            >
-              <BookOpen size={13} />
-              <span>句句精读</span> B
+              <span>原版 PDF</span>
             </button>
             <button
               type="button"
@@ -284,13 +253,13 @@ export const TopBar: React.FC<TopBarProps> = ({
               title="左右双语对照阅读（原版 PDF 锚点同步译文 / 逐段逐句硬对齐 / 双 PDF 并排）"
             >
               <Columns2 size={13} />
-              <span>双语对照</span> C
+              <span>双语对照</span>
             </button>
           </div>
 
           <span className="topbar-sep" aria-hidden="true" />
 
-          {activeView === 'bilingual' && paper && (
+          {paper && (
             <div className="topbar-study-wrap" ref={studyMenuRef}>
               <button
                 type="button"
@@ -569,124 +538,6 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
         </div>
       </div>
-
-      {/* Row 2: 3 Interaction Modes + Spotlight Radius Slider + Reset (hidden in View C bilingual mode) */}
-      {activeView !== 'bilingual' && (
-      <div className="top-bar-row top-bar-controls">
-        <div className="mode-switcher" role="group" aria-label="交互阅读模式">
-          <button
-            type="button"
-            className={`mode-btn ${mode === 'browse' ? 'active browse' : ''}`}
-            onClick={() => onModeChange('browse')}
-            title="普通英文浏览模式"
-          >
-            <Eye size={13} />
-            浏览
-          </button>
-          <button
-            type="button"
-            className={`mode-btn ${mode === 'spotlight' ? 'active spotlight' : ''}`}
-            onClick={() => onModeChange(mode === 'spotlight' ? 'browse' : 'spotlight')}
-            title="单击画布也可随时切换聚光灯透视"
-          >
-            <ScanEye size={13} />
-            聚光灯 (单击)
-          </button>
-          <button
-            type="button"
-            className={`mode-btn ${mode === 'scratch' ? 'active scratch' : ''}`}
-            onClick={() => onModeChange(mode === 'scratch' ? 'browse' : 'scratch')}
-            title="双击画布也可随时切换持久刮开"
-          >
-            <Paintbrush size={13} />
-            持久刮开 (双击)
-          </button>
-          <button
-            type="button"
-            className={`mode-btn ${mode === 'gloss' ? 'active gloss' : ''}`}
-            onClick={() => onModeChange(mode === 'gloss' ? 'browse' : 'gloss')}
-            title="在任意状态下长按拖选句子均可展开逐词直注"
-          >
-            <Languages size={13} />
-            划句词注 (长按拖选)
-          </button>
-        </div>
-
-        {paper && <div className="pl-reader-tools">
-          {onOpenDigest && (
-            <button
-              type="button"
-              title="30 秒结构化速览卡（痛点 / 方法 / 创新 / 指标 + 原文锚点）"
-              onClick={onOpenDigest}
-            >
-              <BookOpenCheck size={14} />速览
-            </button>
-          )}
-          {onToggleSymbols && (
-            <button
-              type="button"
-              className={symbolsOpen ? 'active' : ''}
-              title="本文缩写与数学符号速查 (快捷键 G)"
-              aria-pressed={symbolsOpen}
-              onClick={onToggleSymbols}
-            >
-              <Sigma size={14} />符号
-            </button>
-          )}
-          <button type="button" title="问论文或查找符号的首次定义" onClick={onAsk}><MessageCircleQuestion size={14}/>问论文</button>
-          <button type="button" title="按需识别扫描页、公式和表格" onClick={onRecognize}><ScanLine size={14}/>高级解析</button>
-          {onOpenSeminarBrief && (
-            <button type="button" title="一键生成组会汇报讲稿或 PPT 大纲" onClick={onOpenSeminarBrief}><Presentation size={14}/>组会讲稿</button>
-          )}
-          {onExportArchive && (
-            <button
-              type="button"
-              disabled={isExportingArchive}
-              title="一键导出 Obsidian / Markdown 精读归档 (0 Token)"
-              onClick={onExportArchive}
-            >
-              {isExportingArchive ? <Loader2 size={14} className="spin" /> : <Archive size={14} />}
-              归档
-            </button>
-          )}
-        </div>}
-        <div className="controls-right-group">
-          <div className="radius-control" title="调整聚光灯透视半径 (8px - 260px，最小约单字大小)">
-            <SlidersHorizontal size={12} />
-            <label htmlFor="spotlight-radius-slider" className="radius-label">
-              半径
-            </label>
-            <input
-              id="spotlight-radius-slider"
-              type="range"
-              min={8}
-              max={260}
-              step={2}
-              value={spotlightRadius}
-              onChange={(e) => onSpotlightRadiusChange(Number(e.target.value))}
-            />
-            <span className="radius-value">{spotlightRadius}px</span>
-          </div>
-
-          <button
-            type="button"
-            className="topbar-reset-btn"
-            disabled={
-              !paper ||
-              (paper.revealed_sentences === 0 &&
-                !paper.translated_pdf_url &&
-                pdfScratchedWordCount === 0) ||
-              isResettingReveals
-            }
-            onClick={() => void onResetReveals()}
-            title="将所有已刮开的中文句子全部盖回英文原文 (快捷键 R)"
-          >
-            <RotateCcw size={12} className={isResettingReveals ? 'spin' : ''} />
-            复位刮开 (R)
-          </button>
-        </div>
-      </div>
-      )}
     </header>
   );
 };

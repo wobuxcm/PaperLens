@@ -260,7 +260,6 @@
   .top-bar .brand-mark { display:none; }
   .top-bar .top-bar-left { flex:0 0 auto; }
   .top-bar .top-bar-right { flex:1; flex-wrap:wrap; }
-  .top-bar .view-pill span { display:none; }
   .pl-page-go.crumb-page-badge { padding:5px 4px; }
   .top-bar .mode-switcher { overflow:auto; }
   .pl-form .pl-query .pl-field { flex:1 0 100%; }

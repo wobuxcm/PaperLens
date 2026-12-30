@@ -1,7 +1,6 @@
 import type { ApiSettings, BilingualPrefs, ReadingTheme, ThemePrefs } from '../types/paper';
 
 const API_SETTINGS_KEY = 'paperlens_api_settings_v1';
-const SPOTLIGHT_RADIUS_KEY = 'paperlens_spotlight_radius_v1';
 const SERVER_MODEL_KEY = 'paperlens_server_model_v1';
 const SERVER_GLOSS_KEY = 'paperlens_use_server_gloss_v1';
 const BILINGUAL_PREFS_KEY = 'paperlens_bilingual_prefs_v1';
@@ -48,34 +47,6 @@ export function persistApiSettings(settings: ApiSettings): void {
     window.localStorage.setItem(API_SETTINGS_KEY, JSON.stringify({ baseUrl, model, rememberInBrowser, useApiForGloss }));
   } catch {
     // Ignore storage quota / private mode failures cleanly
-  }
-}
-
-export const MIN_SPOTLIGHT_RADIUS = 8;
-export const MAX_SPOTLIGHT_RADIUS = 260;
-export const DEFAULT_SPOTLIGHT_RADIUS = 60;
-
-export function loadSpotlightRadius(): number {
-  try {
-    const raw = window.localStorage.getItem(SPOTLIGHT_RADIUS_KEY);
-    if (!raw) {
-      return DEFAULT_SPOTLIGHT_RADIUS;
-    }
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) {
-      return DEFAULT_SPOTLIGHT_RADIUS;
-    }
-    return Math.min(MAX_SPOTLIGHT_RADIUS, Math.max(MIN_SPOTLIGHT_RADIUS, Math.round(parsed)));
-  } catch {
-    return DEFAULT_SPOTLIGHT_RADIUS;
-  }
-}
-
-export function persistSpotlightRadius(radius: number): void {
-  try {
-    window.localStorage.setItem(SPOTLIGHT_RADIUS_KEY, String(radius));
-  } catch {
-    // Ignore storage failures
   }
 }
 

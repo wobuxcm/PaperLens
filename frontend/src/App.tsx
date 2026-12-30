@@ -19,7 +19,6 @@ import {
   listPapers,
   loadSamplePaper,
   patchSentence,
-  revealBatch,
   translateWithApiStream,
   updateSentenceGloss,
   uploadPaper,
@@ -65,6 +64,7 @@ import { useVocabulary } from './research/useVocabulary';
 import { LibraryEditor } from './research/LibraryTools';
 import { NoteSync } from './utils/noteSync';
 import { ReadingSync } from './utils/readingSync';
+import { EmptyPaperWorkspace } from './components/EmptyPaperWorkspace';
 import { LibrarySidebar } from './components/LibrarySidebar';
 import { NotesPanel } from './components/NotesPanel';
 import { PinnedFiguresDock } from './components/PinnedFiguresDock';
@@ -91,7 +91,6 @@ import type {
   PaperSymbolItem,
   PinnedReferenceItem,
   QuickNoteDraft,
-  ReadingMode,
   ReadingTheme,
   ReferenceHoverPayload,
   SentenceItem,
@@ -106,18 +105,14 @@ import type {
 } from './types/paper';
 import { formatQuickNoteMarkdown, getNoteCategoryLabel } from './utils/noteCards';
 import {
-  MAX_SPOTLIGHT_RADIUS,
-  MIN_SPOTLIGHT_RADIUS,
   loadApiSettings,
   loadBilingualPrefs,
   loadSelectedServerModel,
-  loadSpotlightRadius,
   loadThemePrefs,
   loadUseServerApiForGloss,
   persistApiSettings,
   persistBilingualPrefs,
   persistSelectedServerModel,
-  persistSpotlightRadius,
   persistThemePrefs,
   persistUseServerApiForGloss,
 } from './utils/storage';
@@ -128,9 +123,6 @@ const PdfOverlayView = React.lazy(() =>
 );
 const BilingualView = React.lazy(() =>
   import('./components/BilingualView').then((m) => ({ default: m.BilingualView })),
-);
-const ReflowView = React.lazy(() =>
-  import('./components/ReflowView').then((m) => ({ default: m.ReflowView })),
 );
 const TranslationModal = React.lazy(() =>
   import('./components/TranslationModal').then((m) => ({ default: m.TranslationModal })),
@@ -261,36 +253,6 @@ function isTypingElement(target: EventTarget | null): boolean {
 }
 
 const SELECTED_PAPER_STORAGE_KEY = 'paperlens_selected_paper_id';
-const PDF_SCRATCHED_WORDS_PREFIX = 'paperlens_pdf_scratched_words_v1_';
-
-function loadLegacyLocalScratchedWordIds(paperId: string): string[] {
-  try {
-    const raw = window.localStorage.getItem(`${PDF_SCRATCHED_WORDS_PREFIX}${paperId}`);
-    if (!raw) {
-      return [];
-    }
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    return parsed.filter((item): item is string => typeof item === 'string');
-  } catch {
-    return [];
-  }
-}
-
-function mirrorLocalScratchedWordIds(paperId: string, ids: string[]): void {
-  try {
-    const key = `${PDF_SCRATCHED_WORDS_PREFIX}${paperId}`;
-    if (ids.length === 0) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, JSON.stringify(ids));
-    }
-  } catch {
-    // Ignore storage failures
-  }
-}
 
 function readInitialCandidatePaperId(): string | null {
   try {
@@ -355,11 +317,7 @@ export const App: React.FC = () => {
   // UI & reading interaction state
   const [themePrefs, setThemePrefs] = useState<ThemePrefs>(() => loadThemePrefs());
   const [cropMargins, setCropMargins] = useState<boolean>(() => loadBilingualPrefs().cropMargins);
-  const [activeView, setActiveView] = useState<ActiveView>('reflow');
-  const [mode, setMode] = useState<ReadingMode>('browse');
-  const [spotlightRadius, setSpotlightRadius] = useState<number>(() => loadSpotlightRadius());
-  const [resetNonce, setResetNonce] = useState(0);
-  const [pdfScratchedWordCount, setPdfScratchedWordCount] = useState(0);
+  const [activeView, setActiveView] = useState<ActiveView>('bilingual');
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth > 1024 : true,
   );
@@ -385,7 +343,6 @@ export const App: React.FC = () => {
   const [isUploading, setIsUploading] = useState(false);
   const [isSampleLoading, setIsSampleLoading] = useState(false);
   const [isZoteroImporting, setIsZoteroImporting] = useState(false);
-  const [isResettingReveals, setIsResettingReveals] = useState(false);
 
   // Quick Note Popover, AI Note Summary & Page Jump state
   const [tool, setTool] = useState<ToolTarget | null>(null);
@@ -431,11 +388,9 @@ export const App: React.FC = () => {
   // Batch 1: Outline, bilingual search, cross-device reading state, references & pinned dock
   const [outlineItems, setOutlineItems] = useState<OutlineItem[]>([]);
   const [isOutlineLoading, setIsOutlineLoading] = useState(false);
-  const [referencesReady, setReferencesReady] = useState(false);
   const [references, setReferences] = useState<PaperReferencesResponse | null>(null);
   const [currentPageNum, setCurrentPageNum] = useState(1);
   const [initialPageNumForView, setInitialPageNumForView] = useState(1);
-  const [initialPdfScratchedWordIds, setInitialPdfScratchedWordIds] = useState<string[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [activeRefHover, setActiveRefHover] = useState<ReferenceHoverPayload | null>(null);
   const [pinnedItems, setPinnedItems] = useState<PinnedReferenceItem[]>([]);
@@ -526,8 +481,6 @@ export const App: React.FC = () => {
   const activeRefHoverRef = useRef(activeRefHover);
   activeRefHoverRef.current = activeRefHover;
   const refHideTimerRef = useRef<number | null>(null);
-  const latestScratchedIdsByPaperRef = useRef<Map<string, string[]>>(new Map());
-  const deletedPaperIdsRef = useRef<Set<string>>(new Set());
   const pinnedItemsRef = useRef(pinnedItems);
   pinnedItemsRef.current = pinnedItems;
   const pinnedIds = useMemo(() => new Set(pinnedItems.map((item) => item.id)), [pinnedItems]);
@@ -573,7 +526,7 @@ export const App: React.FC = () => {
   }, [noteSync]);
 
   const reportVocabError = useCallback((message: string) => notify('warning', message), [notify]);
-  const { mastered, record: recordWords, recordGloss, refresh: refreshMastered, flush: flushWords } = useVocabulary(reportVocabError);
+  const { recordGloss, refresh: refreshMastered, flush: flushWords } = useVocabulary(reportVocabError);
   const readingSync = useMemo(() => new ReadingSync(
     () => notify('warning', '阅读进度暂未同步', '已在本机保留更改，连接恢复后将自动重试。'),
     (state) => setPapers((prev) => prev.map((p) => p.id === state.paper_id
@@ -762,7 +715,7 @@ export const App: React.FC = () => {
 
   const applyViewTransitionSidebar = useCallback((fromView: ActiveView, toView: ActiveView): void => {
     if (toView === 'bilingual') {
-      if (fromView !== 'bilingual') {
+      if (fromView !== 'bilingual' || (preBilingualSidebarOpenRef.current === null && sidebarOpenRef.current)) {
         preBilingualSidebarOpenRef.current = zenModeRef.current
           ? (preZenSidebarOpenRef.current ?? sidebarOpenRef.current)
           : sidebarOpenRef.current;
@@ -930,12 +883,6 @@ export const App: React.FC = () => {
     persistUseServerApiForGloss(enabled);
   }, []);
 
-  const handleSpotlightRadiusChange = useCallback((radius: number): void => {
-    const clamped = Math.min(MAX_SPOTLIGHT_RADIUS, Math.max(MIN_SPOTLIGHT_RADIUS, Math.round(radius)));
-    setSpotlightRadius(clamped);
-    persistSpotlightRadius(clamped);
-  }, []);
-
   const refreshZoteroStatus = useCallback(async (): Promise<void> => {
     try {
       const status = await getZoteroStatus();
@@ -970,11 +917,11 @@ export const App: React.FC = () => {
           setLoadingGlossSeqIds(new Set());
           bgAutoImportStampRef.current = null;
 
-          // Hydrate cross-device reading state from SQLite (with one-time legacy localStorage migration)
+          // Hydrate cross-device reading state from SQLite (legacy 'reflow' falls back silently to 'bilingual')
           const serverState = readingSync.restore(paperId, detail.reading_state ?? {
-            paper_id: paperId, last_page_num: 1, last_active_view: 'pdf',
+            paper_id: paperId, last_page_num: 1, last_active_view: 'bilingual',
             pdf_scratched_word_ids: [], updated_at: null,
-          }, loadLegacyLocalScratchedWordIds(paperId));
+          });
           const next = pendingJump.current?.paperId === paperId ? pendingJump.current.target : null;
           pendingJump.current = null;
           const nextHl = pendingHighlightRef.current?.paperId === paperId ? pendingHighlightRef.current : null;
@@ -986,23 +933,11 @@ export const App: React.FC = () => {
           );
           setCurrentPageNum(clampedPage);
           setInitialPageNumForView(clampedPage);
+          applyViewTransitionSidebar(activeViewRef.current, serverState.last_active_view);
+          setActiveView(serverState.last_active_view);
           if (nextHl) {
-            const targetView: ActiveView =
-              activeViewRef.current === 'bilingual' || serverState.last_active_view === 'bilingual'
-                ? 'bilingual'
-                : 'pdf';
-            applyViewTransitionSidebar(activeViewRef.current, targetView);
-            setActiveView(targetView);
             setFocusedHighlight({ id: nextHl.id, pageNum: clampedPage, nonce: nextHl.nonce });
-          } else {
-            applyViewTransitionSidebar(activeViewRef.current, serverState.last_active_view);
-            setActiveView(serverState.last_active_view);
           }
-          const effectiveScratchedIds = serverState.pdf_scratched_word_ids;
-          setPdfScratchedWordCount(effectiveScratchedIds.length);
-          mirrorLocalScratchedWordIds(paperId, effectiveScratchedIds);
-          latestScratchedIdsByPaperRef.current.set(paperId, effectiveScratchedIds);
-          setInitialPdfScratchedWordIds(effectiveScratchedIds);
 
           // Concurrently fetch outline & structured references (graceful degradation on error)
           void getPaperOutline(paperId)
@@ -1022,7 +957,6 @@ export const App: React.FC = () => {
               }
             });
 
-          setReferencesReady(false);
           void getPaperReferences(paperId)
             .then((res) => {
               if (loadToken === paperLoadTokenRef.current) {
@@ -1033,8 +967,7 @@ export const App: React.FC = () => {
               if (loadToken === paperLoadTokenRef.current) {
                 setReferences(null);
               }
-            })
-            .finally(() => { if (loadToken === paperLoadTokenRef.current) setReferencesReady(true); });
+            });
 
           void listHighlights(paperId)
             .then((items) => {
@@ -1221,11 +1154,12 @@ export const App: React.FC = () => {
       setNoteUpdatedAt(null);
       setCurrentPageNum(1);
       setInitialPageNumForView(1);
-      setInitialPdfScratchedWordIds([]);
       setIsOutlineLoading(false);
       exitZenMode();
-      applyViewTransitionSidebar(activeViewRef.current, 'reflow');
-      setActiveView('reflow');
+      setActiveView('bilingual');
+      if (typeof window !== 'undefined' && window.innerWidth > 1024) {
+        setSidebarOpen(true);
+      }
       if (hasBootedRef.current) {
         syncPaperSelectionToBrowser(null);
       }
@@ -1303,65 +1237,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     const id = activePaper?.id;
     if (!id || !sentences.length || sentences[0]?.paper_id !== id) return;
-    let revealed = 0, translated = 0;
+    let translated = 0;
     for (const s of sentences) {
-      if (s.is_revealed) revealed++;
       if (s.translated_text?.trim()) translated++;
     }
-    if (activePaper.revealed_sentences === revealed && activePaper.translated_sentences === translated) return;
-    const sync = (p: PaperSummary) => p.id === id
-      ? { ...p, revealed_sentences: revealed, translated_sentences: translated }
-      : p;
+    if (activePaper.translated_sentences === translated) return;
+    const sync = (p: PaperSummary) => (p.id === id ? { ...p, translated_sentences: translated } : p);
     setActivePaper(prev => prev && sync(prev));
     setPapers(prev => prev.map(sync));
   }, [activePaper, sentences]);
-
-  const handleResetReveals = useCallback(async (): Promise<void> => {
-    if (!activePaper) {
-      return;
-    }
-    const paperId = activePaper.id;
-    const previouslyRevealed = new Set(sentencesRef.current
-      .filter((s) => s.paper_id === paperId && s.is_revealed)
-      .map((s) => s.seq_id));
-    // Include unacknowledged writes from just before the reset.
-    const revealedIds = sentenceWrites.current.has(paperId)
-      ? sentencesRef.current.filter(s => s.paper_id === paperId && (s.is_revealed || s.translated_text)).map(s => s.seq_id)
-      : [...previouslyRevealed];
-
-    // Also bump resetNonce so View A mounted-PDF scratch canvas redraws cleanly
-    latestScratchedIdsByPaperRef.current.set(activePaper.id, []);
-    setInitialPdfScratchedWordIds([]);
-    mirrorLocalScratchedWordIds(activePaper.id, []);
-    readingSync.queue(activePaper.id, { pdf_scratched_word_ids: [] }, 0);
-    setResetNonce((prev) => prev + 1);
-
-    if (revealedIds.length === 0) {
-      if (pdfScratchedWordCount > 0) {
-        notify('success', '已重置原版 PDF 逐词刮开状态');
-      } else if (activePaper.translated_pdf_url) {
-        notify('success', '已重置成品中文 PDF 刮开图层');
-      } else {
-        notify('info', '当前全部内容已为英文覆盖状态');
-      }
-      return;
-    }
-
-    setIsResettingReveals(true);
-    setSentences(prev => prev.map(s => s.paper_id === paperId ? { ...s, is_revealed: false } : s));
-
-    try {
-      await enqueueSentenceWrite(paperId, () => revealBatch(paperId, revealedIds, false));
-      notify('success', '已全部盖回英文原文');
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '复位失败';
-      notify('error', '复位刮开状态失败', msg);
-      setSentences(prev => prev.map(s => s.paper_id === paperId && previouslyRevealed.has(s.seq_id)
-        ? { ...s, is_revealed: true } : s));
-    } finally {
-      setIsResettingReveals(false);
-    }
-  }, [activePaper, enqueueSentenceWrite, notify, pdfScratchedWordCount, readingSync]);
 
   const handleJumpToPage = useCallback((pageNum: number, blockId?: string | null): void => {
     if (pageNum < 1) {
@@ -1374,7 +1258,7 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Global keyboard shortcuts: Ctrl/Cmd+F search, F Zen, N notes, [ / ] page nav, C crop margins, R reset reveals, Escape
+  // Global keyboard shortcuts: Ctrl/Cmd+F search, F Zen, N notes, [ / ] page nav, C crop margins, G symbols, Escape
   useEffect(() => {
     const isModalToolOpen = tool !== null && tool.panel !== 'ask' && tool.panel !== 'recognition';
     const anyModalOpen =
@@ -1452,10 +1336,6 @@ export const App: React.FC = () => {
           setSymbolsOpen(false);
           return;
         }
-        if (activeView !== 'bilingual' && mode !== 'browse') {
-          setMode('browse');
-          return;
-        }
         if (zenMode && !e.defaultPrevented && !isTypingElement(e.target)) {
           exitZenMode();
         }
@@ -1505,20 +1385,9 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (
-        lowerKey === 'c' &&
-        !e.repeat &&
-        activePaper &&
-        (activeView === 'pdf' || activeView === 'bilingual')
-      ) {
+      if (lowerKey === 'c' && !e.repeat && activePaper) {
         e.preventDefault();
         handleToggleCropMargins();
-        return;
-      }
-
-      if (lowerKey === 'r' && !e.repeat && activeView !== 'bilingual') {
-        e.preventDefault();
-        void handleResetReveals();
       }
     };
 
@@ -1526,11 +1395,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activePaper,
-    activeView,
     activeRefHover,
     currentPageNum,
     searchOpen,
-    mode,
     zenMode,
     translationModalOpen,
     glossaryModalOpen,
@@ -1544,7 +1411,6 @@ export const App: React.FC = () => {
     symbolsOpen,
     handleJumpToPage,
     handleToggleCropMargins,
-    handleResetReveals,
     exitZenMode,
     handleToggleZenMode,
   ]);
@@ -1578,8 +1444,8 @@ export const App: React.FC = () => {
         'success',
         '已加载示例论文',
         res.paper.translated_sentences > 0
-          ? '中文译文已就绪，可在视图 A（原版 PDF）与视图 B（逐句重排）自由体验全部三种模式！'
-          : '点击顶部「翻译 → 一键示例译文」即可立即体验全部三种模式！',
+          ? '中文译文已就绪，可在「双语对照」与「原版 PDF」间自由切换精读。'
+          : '点击顶部「翻译 → 一键示例译文」即可体验双语对照阅读。',
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '加载示例论文失败';
@@ -1657,18 +1523,12 @@ export const App: React.FC = () => {
         abortActiveStreamSilently();
       }
       await deletePaper(paperId);
-      deletedPaperIdsRef.current.add(paperId);
       readingSync.forget(paperId);
       noteSync.forget(paperId);
-      mirrorLocalScratchedWordIds(paperId, []);
-      latestScratchedIdsByPaperRef.current.delete(paperId);
       setPapers((prev) => prev.filter((p) => p.id !== paperId));
       if (selectedPaperId === paperId) {
         setSelectedPaperId(null);
       }
-      window.setTimeout(() => {
-        mirrorLocalScratchedWordIds(paperId, []);
-      }, 0);
       if (health && (health.local_zotero_available ?? !health.server_mode)) {
         void refreshZoteroStatus();
       }
@@ -1695,48 +1555,6 @@ export const App: React.FC = () => {
       notify('error', '删除论文失败', msg);
     }
   };
-
-  const handleRevealBatchLocalAndSync = useCallback(
-    (seqIds: string[], isRevealed: boolean): void => {
-      if (!activePaper || seqIds.length === 0) {
-        return;
-      }
-      const paperId = activePaper.id;
-      const targetSet = new Set(seqIds);
-      const mark = (next: boolean) => setSentences(prev => {
-        if (prev[0]?.paper_id !== paperId) return prev;
-        return prev.map(s => s.paper_id === paperId && targetSet.has(s.seq_id) && s.translated_text
-          ? { ...s, is_revealed: next } : s);
-      });
-      mark(isRevealed);
-      void enqueueSentenceWrite(paperId, () => revealBatch(paperId, seqIds, isRevealed)).catch((err: unknown) => {
-        if (!sentenceWrites.current.has(paperId)) mark(!isRevealed);
-        const msg = err instanceof Error ? err.message : '保存刮开进度失败';
-        notify('error', '持久化刮开状态失败', msg);
-      });
-    },
-    [activePaper, enqueueSentenceWrite, notify],
-  );
-
-  const handleToggleSingleReveal = useCallback(
-    async (seqId: string, nextRevealed: boolean): Promise<void> => {
-      if (!activePaper) {
-        return;
-      }
-      const paperId = activePaper.id;
-      const mark = (next: boolean) => setSentences(prev => prev.map(s =>
-        s.paper_id === paperId && s.seq_id === seqId ? { ...s, is_revealed: next } : s));
-      mark(nextRevealed);
-      try {
-        await enqueueSentenceWrite(paperId, () => patchSentence(paperId, seqId, { is_revealed: nextRevealed }));
-      } catch (err: unknown) {
-        if (!sentenceWrites.current.has(paperId)) mark(!nextRevealed);
-        const msg = err instanceof Error ? err.message : '切换失败';
-        notify('error', `无法切换 ${seqId} 显隐状态`, msg);
-      }
-    },
-    [activePaper, enqueueSentenceWrite, notify],
-  );
 
   const handleEditTranslation = useCallback(
     async (seqId: string, translatedText: string): Promise<void> => {
@@ -2356,7 +2174,7 @@ export const App: React.FC = () => {
           notify(
             'success',
             `${scopeLabel}已翻译 ${res.updated_count} 句`,
-            `双语对照与句句精读已实时同步${skipDetail}`,
+            `双语对照译文已实时同步${skipDetail}`,
           );
         }
         return res;
@@ -2710,27 +2528,12 @@ export const App: React.FC = () => {
     readingSync.queue(paperId, { last_page_num: clamped, last_active_view: activeView });
   }, [activePaper, activeView, readingSync]);
 
-  const handlePdfScratchedWordIdsChange = useCallback(
-    (ids: string[], paperId?: string): void => {
-      const id = paperId ?? activePaper?.id;
-      if (!id || deletedPaperIdsRef.current.has(id)) return;
-      const previous = latestScratchedIdsByPaperRef.current.get(id) ?? [];
-      latestScratchedIdsByPaperRef.current.set(id, ids);
-      // In a scratch session the word set is append-only. Reset is a separate,
-      // explicit operation so an idle device never erases another device's IDs.
-      if (ids.length <= previous.length) return;
-      const added = ids.slice(previous.length);
-      readingSync.queue(id, { add_pdf_scratched_word_ids: added });
-    }, [activePaper?.id, readingSync]);
-
   const handleViewChange = useCallback((nextView: ActiveView): void => {
     if (nextView === activeView) return;
     setActiveRefHover(null);
     setJumpToPageRequest(null);
     setInitialPageNumForView(currentPageNumRef.current);
     if (activePaper) {
-      const latestIds = latestScratchedIdsByPaperRef.current.get(activePaper.id);
-      if (latestIds) setInitialPdfScratchedWordIds(latestIds);
       readingSync.queue(activePaper.id, {
         last_active_view: nextView, last_page_num: currentPageNumRef.current,
       }, 0);
@@ -2923,25 +2726,11 @@ export const App: React.FC = () => {
       }
       const nonce = Date.now();
       setFocusedHighlight({ id: highlight.id, pageNum, nonce });
-      if (activeView === 'reflow') {
-        setInitialPageNumForView(pageNum);
-        if (activePaper) {
-          const latestIds = latestScratchedIdsByPaperRef.current.get(activePaper.id);
-          if (latestIds) setInitialPdfScratchedWordIds(latestIds);
-          readingSync.queue(
-            activePaper.id,
-            { last_active_view: 'pdf', last_page_num: pageNum },
-            0,
-          );
-        }
-        applyViewTransitionSidebar(activeView, 'pdf');
-        setActiveView('pdf');
-      }
       setCurrentPageNum(pageNum);
       currentPageNumRef.current = pageNum;
       setJumpToPageRequest({ pageNum, nonce });
     },
-    [activePaper, activeView, readingSync, applyViewTransitionSidebar],
+    [],
   );
 
   const enqueueInkWrite = useCallback(
@@ -3676,14 +3465,6 @@ export const App: React.FC = () => {
     if (hit.highlight_id) {
       if (activePaper?.id === hit.paper_id) {
         setFocusedHighlight({ id: hit.highlight_id, pageNum, nonce });
-        if (activeView === 'reflow') {
-          setInitialPageNumForView(pageNum);
-          const latestIds = latestScratchedIdsByPaperRef.current.get(activePaper.id);
-          if (latestIds) setInitialPdfScratchedWordIds(latestIds);
-          readingSync.queue(activePaper.id, { last_active_view: 'pdf', last_page_num: pageNum }, 0);
-          applyViewTransitionSidebar(activeView, 'pdf');
-          setActiveView('pdf');
-        }
         setCurrentPageNum(pageNum);
         currentPageNumRef.current = pageNum;
         setJumpToPageRequest({ pageNum, nonce });
@@ -3707,7 +3488,7 @@ export const App: React.FC = () => {
       pendingJump.current = { paperId: hit.paper_id, target };
       setSelectedPaperId(hit.paper_id);
     }
-  }, [activePaper, activeView, closeSidebarOnMobile, readingSync, applyViewTransitionSidebar]);
+  }, [activePaper, closeSidebarOnMobile]);
 
   const saveResearchCard: SaveCard = async (pageNum, thought, sourceText, method = false) => {
     if (!activePaper) return false;
@@ -3739,8 +3520,6 @@ export const App: React.FC = () => {
       <TopBar
         paper={activePaper}
         activeView={activeView}
-        mode={mode}
-        spotlightRadius={spotlightRadius}
         sidebarOpen={sidebarOpen}
         notesOpen={notesOpen}
         currentPageNum={activePaper ? currentPageNum : undefined}
@@ -3768,13 +3547,8 @@ export const App: React.FC = () => {
         isExportingArchive={isExportingArchive}
         onJump={handleJumpToPage}
         onViewChange={handleViewChange}
-        onModeChange={setMode}
-        onSpotlightRadiusChange={handleSpotlightRadiusChange}
-        onResetReveals={handleResetReveals}
         onOpenTranslationModal={() => setTranslationModalOpen(true)}
         onOpenIpadModal={() => setIpadModalOpen(true)}
-        isResettingReveals={isResettingReveals}
-        pdfScratchedWordCount={pdfScratchedWordCount}
         zenMode={zenMode}
         onToggleZenMode={handleToggleZenMode}
         onChromePointerEnter={zenMode ? revealZenChrome : undefined}
@@ -3835,36 +3609,20 @@ export const App: React.FC = () => {
 
           <React.Suspense fallback={<div className="lazy-view-fallback">正在加载阅读画布…</div>}>
             {activeView === 'pdf' && activePaper ? (
-              <PdfOverlayView key={activePaper.id}
+              <PdfOverlayView
+                key={activePaper.id}
                 paper={activePaper}
                 blocks={blocks}
                 sentences={sentences}
                 pageSizes={pageSizes}
-                mode={mode}
-                spotlightRadius={spotlightRadius}
-                resetNonce={resetNonce}
-                loadingGlossSeqIds={loadingGlossSeqIds}
-                llmStatus={llmStatus}
-                selectedServerModel={selectedServerModel}
-                apiSettings={apiSettings}
                 jumpToPageRequest={jumpToPageRequest}
-                initialScratchedWordIds={initialPdfScratchedWordIds}
-                mastered={mastered}
-                recordWords={recordWords}
                 referenceEvents={referenceEvents}
                 onAskEquation={askEquation}
                 initialPageNum={initialPageNumForView}
                 references={references}
                 pinnedIds={pinnedIds}
-                onModeChange={setMode}
-                onScratchedWordsCountChange={setPdfScratchedWordCount}
-                onScratchedWordIdsChange={handlePdfScratchedWordIdsChange}
                 onCurrentPageChange={handleCurrentPageChange}
                 onTogglePinReference={handleTogglePinReference}
-                onRequestGloss={handleRequestGloss}
-                onSaveGlossTokens={handleSaveGlossTokens}
-                onRefreshGloss={(seqId) => fetchGlossForSeq(seqId, true)}
-                onAddToNotes={handleAddToNotes}
                 onOpenQuickNote={setQuickNoteDraft}
                 askHistory={askHistory}
                 onOpenAskHistoryItem={handleOpenAskHistoryItem}
@@ -3919,7 +3677,7 @@ export const App: React.FC = () => {
                 onInkTouchFallbackHint={() => setShowInkTouchFallbackHint(true)}
                 onDismissInkTouchFallbackHint={() => setShowInkTouchFallbackHint(false)}
               />
-            ) : activeView === 'bilingual' && activePaper ? (
+            ) : activePaper ? (
               <BilingualView
                 key={`bi-${activePaper.id}`}
                 paper={activePaper}
@@ -4011,42 +3769,13 @@ export const App: React.FC = () => {
                 onDismissInkTouchFallbackHint={() => setShowInkTouchFallbackHint(false)}
               />
             ) : (
-              <ReflowView key={activePaper?.id ?? 'empty'}
-                resetNonce={resetNonce}
-                pageSizes={pageSizes} referencesReady={referencesReady} onAskEquation={askEquation}
-                paper={activePaper}
-                blocks={blocks}
-                sentences={sentences}
-                mode={mode}
-                spotlightRadius={spotlightRadius}
-                jumpToPageRequest={jumpToPageRequest}
-                initialPageNum={initialPageNumForView}
-                references={references}
-                pinnedIds={pinnedIds}
-                expandedGlossSeqIds={expandedGlossSeqIds}
-                loadingGlossSeqIds={loadingGlossSeqIds}
-                onModeChange={setMode}
-                onCurrentPageChange={handleCurrentPageChange}
-                onTogglePinReference={handleTogglePinReference}
-                onHoverReference={handleHoverReference}
-                onLeaveReference={handleLeaveReference}
-                onClickReference={handleClickReference}
-                onRevealBatchLocalAndSync={handleRevealBatchLocalAndSync}
-                onToggleSingleReveal={handleToggleSingleReveal}
-                onEditTranslation={handleEditTranslation}
-                onRequestGloss={handleRequestGloss}
-                onCloseGloss={handleCloseGloss}
-                onSaveGlossTokens={handleSaveGlossTokens}
-                onRefreshGloss={(seqId) => fetchGlossForSeq(seqId, true)}
-                onAddToNotes={handleAddToNotes}
-                onOpenQuickNote={setQuickNoteDraft}
+              <EmptyPaperWorkspace
+                isSampleLoading={isSampleLoading}
                 onLoadSample={handleLoadSample}
                 onOpenUpload={() => {
                   setSidebarOpen(true);
                   fileInputRef.current?.click();
                 }}
-                onOpenTranslationModal={() => setTranslationModalOpen(true)}
-                isSampleLoading={isSampleLoading}
               />
             )}
           </React.Suspense>
@@ -4193,7 +3922,7 @@ export const App: React.FC = () => {
             onPaperUpdated={() => fetchPaperDetail(activePaper.id, true)}
             onStreamTranslateApi={handleStreamTranslateApi}
             onStopStreamingTranslate={handleStopStreamingTranslate}
-            onSwitchToPdfView={() => handleViewChange('pdf')}
+            onSwitchToPdfView={() => handleViewChange('bilingual')}
             onClose={() => setTranslationModalOpen(false)}
             onNotify={notify}
           />

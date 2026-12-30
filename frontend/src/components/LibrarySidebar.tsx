@@ -467,12 +467,6 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({
                   <span>
                     已译 {paper.translated_sentences}/{paper.total_sentences}
                   </span>
-                  {paper.revealed_sentences > 0 && (
-                    <>
-                      <span>·</span>
-                      <span className="meta-revealed">刮开 {paper.revealed_sentences}</span>
-                    </>
-                  )}
                 </div>
 
                 <div className="progress-track" aria-label={`翻译进度 ${ratio}%`}>
