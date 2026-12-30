@@ -74,6 +74,7 @@ import {
   type InkWidthPreset,
 } from './InkFloatingToolbar';
 import { PageScratchpadPanel } from './PageScratchpadPanel';
+import { PenScrollAssistFab } from './PenScrollAssistFab';
 import { scrollTarget } from '../utils/scrollTarget';
 import { applyTouchSpotlightOffset } from '../utils/spotlightOffset';
 import { computePdfHorizontalCrop, type PageCropBox } from '../utils/bilingualSync';
@@ -134,6 +135,8 @@ interface PdfOverlayViewProps {
   inkHighlighterColor?: string;
   inkWidthPreset?: InkWidthPreset;
   inkInputMode?: InkInputMode;
+  penScrollHold?: boolean;
+  hasScrolledDuringHoldRef?: React.MutableRefObject<boolean>;
   inkStraightenHighlighter?: boolean;
   inkVisible?: boolean;
   inkToolbarCollapsed?: boolean;
@@ -146,6 +149,9 @@ interface PdfOverlayViewProps {
   onInkHighlighterColorChange?: (color: string) => void;
   onInkWidthPresetChange?: (preset: InkWidthPreset) => void;
   onInkInputModeChange?: (mode: InkInputMode) => void;
+  onPenScrollHoldChange?: (holding: boolean) => void;
+  onTogglePenScrollLock?: () => void;
+  onPenScrollGesture?: () => void;
   onInkStraightenHighlighterChange?: (enabled: boolean) => void;
   onToggleInkVisible?: () => void;
   onInkToolbarCollapsedChange?: (collapsed: boolean) => void;
@@ -232,12 +238,14 @@ interface PdfPageLayerProps {
   inkWidth: number;
   inkOpacity: number;
   inkInputMode: InkInputMode;
+  penScrollHold: boolean;
   inkStraightenHighlighter: boolean;
   inkVisible: boolean;
   onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
   onDeleteInkStroke?: (strokeId: string) => void;
   onLassoAction?: (action: InkLassoActionType, payload: InkLassoActionPayload) => void;
   onInkTouchFallbackHint?: () => void;
+  onPenScrollGesture?: () => void;
 }
 
 const PDF_SCRATCHED_WORDS_PREFIX = 'paperlens_pdf_scratched_words_v1_';
@@ -943,12 +951,14 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
   inkWidth,
   inkOpacity,
   inkInputMode,
+  penScrollHold,
   inkStraightenHighlighter,
   inkVisible,
   onCommitInkStroke,
   onDeleteInkStroke,
   onLassoAction,
   onInkTouchFallbackHint,
+  onPenScrollGesture,
 }) => {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const origCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1217,7 +1227,7 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
               })}
             </div>
 
-            {nearby && references && !(inkVisible && inkTool !== 'off') && (
+            {nearby && references && !(inkVisible && inkTool !== 'off' && inkInputMode !== 'scroll_only') && (
               <PdfReferenceLayer index={references} page={pageNum} events={referenceEvents} />
             )}
 
@@ -1244,6 +1254,7 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
                 width={inkWidth}
                 opacity={inkOpacity}
                 inputMode={inkInputMode}
+                penScrollHold={penScrollHold}
                 straightenHighlighter={inkStraightenHighlighter}
                 visible={inkVisible}
                 sourceCanvasRef={origCanvasRef}
@@ -1251,6 +1262,7 @@ const PdfPageLayer: React.FC<PdfPageLayerProps> = ({
                 onDeleteStroke={onDeleteInkStroke}
                 onLassoAction={onLassoAction}
                 onTouchFallbackHint={onInkTouchFallbackHint}
+                onPenScrollGesture={onPenScrollGesture}
               />
             )}
           </div>
@@ -1390,6 +1402,8 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   inkHighlighterColor = '#facc15',
   inkWidthPreset = 'medium',
   inkInputMode = 'pen_only',
+  penScrollHold = false,
+  hasScrolledDuringHoldRef,
   inkStraightenHighlighter = true,
   inkVisible = true,
   inkToolbarCollapsed = false,
@@ -1402,6 +1416,9 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   onInkHighlighterColorChange,
   onInkWidthPresetChange,
   onInkInputModeChange,
+  onPenScrollHoldChange,
+  onTogglePenScrollLock,
+  onPenScrollGesture,
   onInkStraightenHighlighterChange,
   onToggleInkVisible,
   onInkToolbarCollapsedChange,
@@ -1473,10 +1490,22 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   highlightBrushActiveRef.current = highlightBrushActive;
   const highlightDragRef = useRef(highlightDrag);
   highlightDragRef.current = highlightDrag;
-  const isInkActive = inkTool !== 'off';
-  const inkToolRef = useRef<InkActiveTool>(inkTool);
-  inkToolRef.current = inkTool;
-  const prevInkToolRef = useRef<InkActiveTool>(inkTool);
+  const fallbackHoldScrolledRef = useRef<boolean>(false);
+  const effectiveHoldScrolledRef = hasScrolledDuringHoldRef ?? fallbackHoldScrolledRef;
+  const isInkActive = inkTool !== 'off' && inkInputMode !== 'scroll_only';
+  const isInkActiveRef = useRef<boolean>(isInkActive);
+  isInkActiveRef.current = isInkActive;
+  const prevInkActiveRef = useRef<boolean>(isInkActive);
+  const showPenScrollFab =
+    Boolean(
+      onCommitInkStroke &&
+        onDeleteInkStroke &&
+        onInkInputModeChange &&
+        onPenScrollHoldChange &&
+        onTogglePenScrollLock,
+    ) &&
+    (inkInputMode === 'scroll_only' ||
+      (inkInputMode === 'pen_only' && ((inkTool !== 'off' && inkVisible) || scratchpadOpen)));
   const prevModeRef = useRef<ReadingMode>(mode);
   const longPressTriggeredRef = useRef(false);
   const refsDrawerWrapRef = useRef<HTMLDivElement | null>(null);
@@ -2751,14 +2780,14 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   );
 
   // Exit highlight brush automatically when user switches away from browse mode,
-  // and enforce strict mutual exclusion between inkTool, highlightBrushActive, and spotlight/scratch/gloss modes.
+  // and enforce strict mutual exclusion between active ink writing, highlightBrushActive, and spotlight/scratch/gloss modes.
   useEffect(() => {
-    const prevInk = prevInkToolRef.current;
+    const prevInkActive = prevInkActiveRef.current;
     const prevMode = prevModeRef.current;
-    prevInkToolRef.current = inkTool;
+    prevInkActiveRef.current = isInkActive;
     prevModeRef.current = mode;
 
-    if (inkTool !== 'off' && (prevInk === 'off' || (prevMode === mode && mode !== 'browse'))) {
+    if (isInkActive && (!prevInkActive || (prevMode === mode && mode !== 'browse'))) {
       if (highlightBrushActiveRef.current) {
         setHighlightBrushActive(false);
         setHighlightDrag(null);
@@ -2777,15 +2806,15 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
         setHighlightBrushActive(false);
         setHighlightDrag(null);
       }
-      if (prevMode === 'browse' && inkTool !== 'off') {
+      if (prevMode === 'browse' && isInkActive) {
         onInkToolChange?.('off');
       }
     }
-  }, [mode, inkTool, onModeChange, onInkToolChange, clearSpotlightMasks]);
+  }, [mode, isInkActive, onModeChange, onInkToolChange, clearSpotlightMasks]);
 
   // Escape exits active ink tool or highlight brush mode
   useEffect(() => {
-    if (!highlightBrushActive && inkTool === 'off') {
+    if (!highlightBrushActive && !isInkActive) {
       return;
     }
     const onEsc = (e: KeyboardEvent): void => {
@@ -2799,7 +2828,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
       ) {
         return;
       }
-      if (inkTool !== 'off') {
+      if (isInkActive) {
         onInkToolChange?.('off');
         return;
       }
@@ -2810,7 +2839,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [highlightBrushActive, inkTool, onInkToolChange]);
+  }, [highlightBrushActive, isInkActive, onInkToolChange]);
 
   const activeInkStyle = useMemo(
     () =>
@@ -3146,7 +3175,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (inkToolRef.current !== 'off') {
+    if (isInkActiveRef.current) {
       return;
     }
     if (e.button !== 0 || isInteractiveTarget(e.target)) {
@@ -3205,7 +3234,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (inkToolRef.current !== 'off') {
+    if (isInkActiveRef.current) {
       return;
     }
     if (highlightBrushActiveRef.current) {
@@ -3285,7 +3314,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>): void => {
-    if (inkToolRef.current !== 'off') {
+    if (isInkActiveRef.current) {
       return;
     }
     if (longPressTriggeredRef.current) {
@@ -3502,7 +3531,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>): void => {
-    if (inkToolRef.current !== 'off') {
+    if (isInkActiveRef.current) {
       return;
     }
     const draft = resolveQuickNoteAt(e.target, e.clientX, e.clientY);
@@ -4088,12 +4117,14 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
                   inkWidth={activeInkStyle.width}
                   inkOpacity={activeInkStyle.opacity}
                   inkInputMode={inkInputMode}
+                  penScrollHold={penScrollHold}
                   inkStraightenHighlighter={inkStraightenHighlighter}
                   inkVisible={inkVisible}
                   onCommitInkStroke={onCommitInkStroke}
                   onDeleteInkStroke={onDeleteInkStroke}
                   onLassoAction={handlePdfLassoAction}
                   onInkTouchFallbackHint={onInkTouchFallbackHint}
+                  onPenScrollGesture={onPenScrollGesture}
                 />
               );
             })}
@@ -4123,6 +4154,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           pageNum={currentVisiblePage}
           strokes={inkStrokes}
           inputMode={inkInputMode}
+          penScrollHold={penScrollHold}
           penColor={inkPenColor}
           highlighterColor={inkHighlighterColor}
           widthPreset={inkWidthPreset}
@@ -4137,6 +4169,7 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           onUndo={onUndoInk}
           onRedo={onRedoInk}
           onInputModeChange={onInkInputModeChange}
+          onPenScrollGesture={onPenScrollGesture}
           onAskScratchpad={(p, dataUrl) => onAskScratchpad?.(p, dataUrl)}
           onSaveScratchpadToNote={(p, dataUrl) => onSaveScratchpadToNote?.(p, dataUrl)}
           onClose={() => onSetScratchpadOpen?.(false)}
@@ -4174,6 +4207,18 @@ export const PdfOverlayView: React.FC<PdfOverlayViewProps> = ({
           onClearPage={() => onClearInkPage?.(currentVisiblePage, 'pdf')}
           onCollapsedChange={onInkToolbarCollapsedChange}
           onDismissTouchFallbackHint={onDismissInkTouchFallbackHint}
+        />
+      )}
+
+      {/* Side Pen-Scroll Assist FAB (Hold for temporary pen scroll, Tap to lock scroll_only) */}
+      {showPenScrollFab && onPenScrollHoldChange && onTogglePenScrollLock && (
+        <PenScrollAssistFab
+          inputMode={inkInputMode}
+          isHolding={penScrollHold}
+          visible={showPenScrollFab}
+          hasScrolledDuringHoldRef={effectiveHoldScrolledRef}
+          onHoldChange={onPenScrollHoldChange}
+          onToggleScrollLock={onTogglePenScrollLock}
         />
       )}
 

@@ -133,6 +133,14 @@
   cursor: cell;
 }
 
+.pl-ink-interactive-layer.is-pen-scroll-hold {
+  cursor: grab;
+}
+
+.pl-ink-interactive-layer.is-pen-scrolling {
+  cursor: grabbing;
+}
+
 .pl-ink-active-canvas {
   position: absolute;
   inset: 0;
@@ -346,6 +354,12 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
   color: #ffffff;
 }
 
+.pl-ink-dock-fab.is-scroll-only {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+}
+
 .pl-ink-fab-swatch {
   width: 9px;
   height: 9px;
@@ -391,6 +405,72 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
   border-color: var(--teal-border);
   color: var(--teal-primary);
   font-weight: 600;
+}
+
+.pl-ink-dock-btn.is-paused {
+  background: var(--bg-muted);
+  border-color: var(--border-strong);
+  border-style: dashed;
+  color: var(--ink-secondary);
+  opacity: 0.85;
+}
+
+.pl-ink-mode-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--seg-track-bg);
+  border: 1px solid var(--border-hairline);
+}
+
+.pl-ink-mode-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pl-ink-mode-seg-btn:hover {
+  color: var(--ink-primary);
+  background: var(--btn-hover-bg);
+}
+
+.pl-ink-mode-seg-btn.is-active {
+  background: var(--seg-active-bg);
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: var(--seg-active-shadow);
+}
+
+.pl-ink-mode-seg-btn.is-scroll.is-active {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+  box-shadow: none;
+}
+
+.pl-ink-mode-seg-btn.is-amber.is-active {
+  background: var(--amber-tint);
+  border-color: var(--amber-border);
+  color: var(--amber-primary);
+  box-shadow: none;
+}
+
+.pl-ink-mode-short {
+  display: none;
 }
 
 .pl-ink-dock-btn.is-muted-active {
@@ -900,6 +980,12 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
   color: var(--amber-primary);
 }
 
+.pl-scratchpad-mode-btn.is-scroll-only {
+  background: var(--teal-tint);
+  border-color: var(--teal-border);
+  color: var(--teal-primary);
+}
+
 .pl-scratchpad-pattern-group {
   display: inline-flex;
   align-items: center;
@@ -1126,7 +1212,130 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
 }
 
 /* ==========================================================================
-   5. iPad / Coarse-Pointer Touch Ergonomics (>= 36px touch targets)
+   5. Side Pen-Scroll Assist FAB (Hold for temporary pen scroll, Tap to lock)
+   ========================================================================== */
+
+.pl-pen-scroll-fab {
+  position: absolute;
+  z-index: 158;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 46px;
+  border-radius: 14px;
+  background: var(--popover-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  opacity: 0.84;
+  transition: opacity 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pl-pen-scroll-fab.is-left {
+  left: 10px;
+  right: auto;
+  transform: translateY(-50%);
+}
+
+.pl-pen-scroll-fab.is-right {
+  right: 10px;
+  left: auto;
+  transform: translateY(-50%);
+}
+
+.pl-pen-scroll-fab:hover,
+.pl-pen-scroll-fab.is-holding,
+.pl-pen-scroll-fab.is-locked,
+.pl-pen-scroll-fab.is-dragging {
+  opacity: 1;
+}
+
+.pl-pen-scroll-fab.is-holding {
+  border-color: var(--teal-primary);
+  box-shadow: 0 0 0 4px var(--teal-tint), var(--shadow-popover);
+}
+
+.pl-pen-scroll-fab.is-locked {
+  border-color: var(--teal-border);
+  box-shadow: 0 0 0 2px var(--teal-tint), var(--shadow-popover);
+}
+
+.pl-pen-scroll-fab.is-dragging {
+  transition: none;
+  box-shadow: var(--shadow-modal);
+}
+
+.pl-pen-scroll-fab-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: grab;
+  touch-action: none;
+}
+
+.pl-pen-scroll-fab-grip:hover {
+  background: var(--btn-hover-bg);
+  color: var(--ink-secondary);
+}
+
+.pl-pen-scroll-fab.is-dragging .pl-pen-scroll-fab-grip {
+  cursor: grabbing;
+  background: var(--btn-hover-bg);
+}
+
+.pl-pen-scroll-fab-main {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 2px;
+  border: none;
+  background: transparent;
+  color: var(--ink-body);
+  cursor: pointer;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.pl-pen-scroll-fab-main:hover {
+  background: var(--btn-hover-bg);
+  color: var(--ink-primary);
+}
+
+.pl-pen-scroll-fab.is-holding .pl-pen-scroll-fab-main {
+  background: var(--teal-primary);
+  color: #ffffff;
+}
+
+.pl-pen-scroll-fab.is-locked .pl-pen-scroll-fab-main {
+  background: var(--teal-tint);
+  color: var(--teal-primary);
+}
+
+.pl-pen-scroll-fab-label {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   6. iPad / Coarse-Pointer Touch Ergonomics (>= 36px touch targets)
    ========================================================================== */
 
 @media (pointer: coarse) {
@@ -1144,6 +1353,23 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
   .pl-sp-zoom-readout,
   .pl-sp-fit-btn {
     min-height: 36px;
+  }
+
+  .pl-ink-mode-seg-btn {
+    min-height: 32px;
+    padding: 0 9px;
+  }
+
+  .pl-pen-scroll-fab {
+    width: 50px;
+  }
+
+  .pl-pen-scroll-fab-grip {
+    height: 20px;
+  }
+
+  .pl-pen-scroll-fab-main {
+    min-height: 54px;
   }
 
   .pl-ink-dock-btn.is-icon-only,
@@ -1170,6 +1396,16 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
   }
 }
 
+@media (max-width: 1120px) {
+  .pl-ink-mode-full {
+    display: none;
+  }
+
+  .pl-ink-mode-short {
+    display: inline;
+  }
+}
+
 @media (max-width: 900px) {
   .pl-ink-dock-wrap {
     left: 10px;
@@ -1179,5 +1415,9 @@ html[data-theme='dark'] .pl-sp-active-canvas.is-scratchpad-layer.is-pen-tool {
 
   .pl-ink-btn-label {
     display: none;
+  }
+
+  .pl-ink-mode-seg-btn {
+    padding: 0 6px;
   }
 }

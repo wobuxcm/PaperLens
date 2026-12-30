@@ -26,7 +26,7 @@ import {
 } from '../utils/inkGeometry';
 
 export type InkActiveTool = 'off' | 'pen' | 'highlighter' | 'eraser' | 'lasso';
-export type InkInputMode = 'pen_only' | 'all_pointers';
+export type InkInputMode = 'pen_only' | 'all_pointers' | 'scroll_only';
 export type InkLassoActionType = 'ask' | 'quicknote' | 'recognition';
 
 export interface InkLassoActionPayload {
@@ -45,6 +45,7 @@ export interface InkPageOverlayProps {
   width: number;
   opacity: number;
   inputMode: InkInputMode;
+  penScrollHold?: boolean;
   straightenHighlighter?: boolean;
   visible?: boolean;
   sourceCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
@@ -54,6 +55,7 @@ export interface InkPageOverlayProps {
   onDeleteStroke: (strokeId: string) => void;
   onLassoAction?: (action: InkLassoActionType, payload: InkLassoActionPayload) => void;
   onTouchFallbackHint?: () => void;
+  onPenScrollGesture?: () => void;
   onDrawingChange?: (isDrawing: boolean) => void;
   className?: string;
 }
@@ -101,6 +103,17 @@ interface LassoPopoverPosition {
   top: number;
 }
 
+interface PenScrollDragState {
+  pointerId: number;
+  scrollEl: HTMLElement | null;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  vx: number;
+  vy: number;
+  moved: boolean;
+}
+
 const LASSO_POPOVER_EST_WIDTH = 430;
 const LASSO_POPOVER_EST_HEIGHT = 48;
 const VIEWPORT_MARGIN = 12;
@@ -115,6 +128,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
   width,
   opacity,
   inputMode,
+  penScrollHold = false,
   straightenHighlighter = true,
   visible = true,
   sourceCanvasRef,
@@ -124,6 +138,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
   onDeleteStroke,
   onLassoAction,
   onTouchFallbackHint,
+  onPenScrollGesture,
   onDrawingChange,
   className,
 }) => {
@@ -136,6 +151,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
   const [lassoBox, setLassoBox] = useState<Box | null>(null);
   const [lassoPopoverPos, setLassoPopoverPos] = useState<LassoPopoverPosition | null>(null);
   const [eraserCursor, setEraserCursor] = useState<{ x: number; y: number } | null>(null);
+  const [isPenScrollingVisual, setIsPenScrollingVisual] = useState(false);
 
   const activePointerIdRef = useRef<number | null>(null);
   const isDrawingRef = useRef(false);
@@ -144,6 +160,8 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
   const deletedInGestureRef = useRef<Set<string>>(new Set());
   const lastEraserPointRef = useRef<[number, number] | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const penScrollDragRef = useRef<PenScrollDragState | null>(null);
+  const momentumRafRef = useRef<number | null>(null);
 
   const touchCandidateRef = useRef<TouchFallbackCandidate | null>(null);
   const recentShortTouchTimesRef = useRef<number[]>([]);
@@ -152,7 +170,8 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
 
-  const isToolInteractive = visible && tool !== 'off';
+  const isToolInteractive = visible && tool !== 'off' && inputMode !== 'scroll_only';
+  const isPenScrollActive = isToolInteractive && inputMode === 'pen_only' && penScrollHold;
   const needsTransientCanvas =
     isToolInteractive && (tool === 'pen' || tool === 'highlighter' || tool === 'lasso');
 
@@ -196,8 +215,17 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
     }
   }, []);
 
+  const stopScrollMomentum = useCallback((): void => {
+    if (momentumRafRef.current !== null) {
+      window.cancelAnimationFrame(momentumRafRef.current);
+      momentumRafRef.current = null;
+    }
+  }, []);
+
   const resetActiveGesture = useCallback((): void => {
     activePointerIdRef.current = null;
+    penScrollDragRef.current = null;
+    setIsPenScrollingVisual(false);
     if (isDrawingRef.current) {
       isDrawingRef.current = false;
       onDrawingChange?.(false);
@@ -210,15 +238,21 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
     releaseActiveCanvas();
   }, [onDrawingChange, releaseActiveCanvas]);
 
-  // Reset gesture & lasso selection cleanly on tool/page/paper switch or unmount.
+  // Reset gesture & lasso selection cleanly on tool/page/paper/mode switch or unmount.
   useEffect(() => {
     resetActiveGesture();
-    if (tool !== 'lasso') {
+    if (tool !== 'lasso' || inputMode === 'scroll_only') {
       setLassoBox(null);
     }
-  }, [paperId, pageNum, tool, visible, resetActiveGesture]);
+  }, [paperId, pageNum, tool, visible, inputMode, isPenScrollActive, resetActiveGesture]);
 
-  useEffect(() => () => releaseActiveCanvas(), [releaseActiveCanvas]);
+  useEffect(
+    () => () => {
+      stopScrollMomentum();
+      releaseActiveCanvas();
+    },
+    [releaseActiveCanvas, stopScrollMomentum],
+  );
 
   // Compute clamped viewport coordinates for the portaled lasso action popover.
   const updateLassoPopoverPosition = useCallback(
@@ -454,6 +488,9 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
 
   const shouldAcceptPointer = useCallback(
     (pointerType: string): boolean => {
+      if (inputMode === 'scroll_only') {
+        return false;
+      }
       if (inputMode === 'all_pointers') {
         return true;
       }
@@ -476,6 +513,38 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
         return;
       }
 
+      // While holding the side Pen-Scroll Assist FAB in pen_only mode, drive the scroll
+      // container directly from stylus/mouse deltas to bypass WebKit's multi-touch native scroll lock.
+      if (isPenScrollActive) {
+        if (!shouldAcceptPointer(e.pointerType)) {
+          return;
+        }
+        if (penScrollDragRef.current !== null && penScrollDragRef.current.pointerId !== e.pointerId) {
+          return;
+        }
+        stopScrollMomentum();
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic test PointerEvents may not support pointer capture; safe to ignore.
+        }
+        const scrollEl = findScrollContainer(interactiveRef.current);
+        penScrollDragRef.current = {
+          pointerId: e.pointerId,
+          scrollEl,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          lastTime: performance.now(),
+          vx: 0,
+          vy: 0,
+          moved: false,
+        };
+        setIsPenScrollingVisual(true);
+        return;
+      }
+
       // In pen_only mode, track short non-scrolling touch attempts to suggest switching to all_pointers
       // for passive capacitive third-party styluses that report pointerType === 'touch'.
       if (!shouldAcceptPointer(e.pointerType)) {
@@ -493,6 +562,8 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
         }
         return;
       }
+
+      stopScrollMomentum();
 
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
         return;
@@ -556,6 +627,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
       paintTransientCanvas();
     },
     [
+      isPenScrollActive,
       isToolInteractive,
       lassoBox,
       onDrawingChange,
@@ -563,6 +635,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
       paintTransientCanvas,
       runEraserSweep,
       shouldAcceptPointer,
+      stopScrollMomentum,
       toNormalized,
       tool,
     ],
@@ -570,6 +643,32 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>): void => {
+      const scrollDrag = penScrollDragRef.current;
+      if (scrollDrag && scrollDrag.pointerId === e.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dx = e.clientX - scrollDrag.lastX;
+        const dy = e.clientY - scrollDrag.lastY;
+        const now = performance.now();
+        const dt = Math.max(4, now - scrollDrag.lastTime);
+
+        if (scrollDrag.scrollEl) {
+          scrollDrag.scrollEl.scrollTop -= dy;
+          scrollDrag.scrollEl.scrollLeft -= dx;
+        }
+        scrollDrag.vx = scrollDrag.vx * 0.45 + (dx / dt) * 0.55;
+        scrollDrag.vy = scrollDrag.vy * 0.45 + (dy / dt) * 0.55;
+        scrollDrag.lastX = e.clientX;
+        scrollDrag.lastY = e.clientY;
+        scrollDrag.lastTime = now;
+
+        if (!scrollDrag.moved && Math.hypot(dx, dy) >= 2) {
+          scrollDrag.moved = true;
+          onPenScrollGesture?.();
+        }
+        return;
+      }
+
       if (!isDrawingRef.current || activePointerIdRef.current !== e.pointerId) {
         return;
       }
@@ -621,11 +720,58 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
       }
       scheduleCanvasPaint();
     },
-    [runEraserSweep, scheduleCanvasPaint, toNormalized, tool],
+    [onPenScrollGesture, runEraserSweep, scheduleCanvasPaint, toNormalized, tool],
   );
 
   const finalizeStroke = useCallback(
     (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean): void => {
+      const scrollDrag = penScrollDragRef.current;
+      if (scrollDrag && scrollDrag.pointerId === e.pointerId) {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release errors on synthetic events.
+        }
+        penScrollDragRef.current = null;
+        setIsPenScrollingVisual(false);
+
+        const elapsedSinceLastMove = performance.now() - scrollDrag.lastTime;
+        const speed = Math.hypot(scrollDrag.vx, scrollDrag.vy);
+        if (!cancelled && scrollDrag.scrollEl && elapsedSinceLastMove < 90 && speed > 0.08) {
+          const targetScrollEl = scrollDrag.scrollEl;
+          let vx = Math.max(-3.5, Math.min(3.5, scrollDrag.vx));
+          let vy = Math.max(-3.5, Math.min(3.5, scrollDrag.vy));
+          let prevTs = performance.now();
+
+          const stepMomentum = (ts: number): void => {
+            const frameDt = Math.min(32, Math.max(4, ts - prevTs));
+            prevTs = ts;
+            const prevTop = targetScrollEl.scrollTop;
+            const prevLeft = targetScrollEl.scrollLeft;
+            targetScrollEl.scrollTop -= vy * frameDt;
+            targetScrollEl.scrollLeft -= vx * frameDt;
+            const decay = Math.pow(0.92, frameDt / 16);
+            vx *= decay;
+            vy *= decay;
+            const movedScroll =
+              Math.abs(targetScrollEl.scrollTop - prevTop) > 0.1 ||
+              Math.abs(targetScrollEl.scrollLeft - prevLeft) > 0.1;
+            if (!movedScroll || Math.hypot(vx, vy) < 0.03) {
+              momentumRafRef.current = null;
+              return;
+            }
+            momentumRafRef.current = window.requestAnimationFrame(stepMomentum);
+          };
+          stopScrollMomentum();
+          momentumRafRef.current = window.requestAnimationFrame(stepMomentum);
+        }
+        return;
+      }
+
       // Check touch fallback candidate when user was rejected in pen_only mode.
       const candidate = touchCandidateRef.current;
       if (candidate && candidate.pointerId === e.pointerId) {
@@ -723,6 +869,7 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
       opacity,
       pageNum,
       resetActiveGesture,
+      stopScrollMomentum,
       straightenHighlighter,
       tool,
       width,
@@ -789,6 +936,8 @@ const InkPageOverlayInner: React.FC<InkPageOverlayProps> = ({
     layerModifier,
     isToolInteractive ? `is-active is-tool-${tool}` : 'is-idle',
     isToolInteractive ? (inputMode === 'pen_only' ? 'is-pen-only' : 'is-all-pointers') : '',
+    isPenScrollActive ? 'is-pen-scroll-hold' : '',
+    isPenScrollingVisual ? 'is-pen-scrolling' : '',
     className ?? '',
   ]
     .filter(Boolean)

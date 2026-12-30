@@ -105,6 +105,7 @@ import {
   type InkWidthPreset,
 } from './InkFloatingToolbar';
 import { PageScratchpadPanel } from './PageScratchpadPanel';
+import { PenScrollAssistFab } from './PenScrollAssistFab';
 import { LongPressRing, useLongPress } from '../utils/useLongPress';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -444,12 +445,14 @@ interface BilingualPdfPageProps {
   inkWidth?: number;
   inkOpacity?: number;
   inkInputMode?: InkInputMode;
+  penScrollHold?: boolean;
   inkStraightenHighlighter?: boolean;
   inkVisible?: boolean;
   onCommitInkStroke?: (stroke: InkStrokeCreateInput) => void;
   onDeleteInkStroke?: (strokeId: string) => void;
   onLassoAction?: (action: InkLassoActionType, payload: InkLassoActionPayload) => void;
   onInkTouchFallbackHint?: () => void;
+  onPenScrollGesture?: () => void;
   registerPageEl: (pageNum: number, el: HTMLDivElement | null) => void;
   registerBlockEl?: (blockId: string, el: HTMLDivElement | null) => void;
   registerSentenceEl?: (seqId: string, el: HTMLDivElement | null) => void;
@@ -509,12 +512,14 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
   inkWidth = 0.0036,
   inkOpacity = 1,
   inkInputMode = 'pen_only',
+  penScrollHold = false,
   inkStraightenHighlighter = true,
   inkVisible = true,
   onCommitInkStroke,
   onDeleteInkStroke,
   onLassoAction,
   onInkTouchFallbackHint,
+  onPenScrollGesture,
   registerPageEl,
   registerBlockEl,
   registerSentenceEl,
@@ -669,7 +674,8 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
       ]
     : null;
   const isDrawingEnabled = paneKind === 'original' && highlightDrawMode;
-  const isInkInteractive = paneKind === 'original' && inkVisible && inkTool !== 'off';
+  const isInkInteractive =
+    paneKind === 'original' && inkVisible && inkTool !== 'off' && inkInputMode !== 'scroll_only';
   const suppressOverlayPointer = isDrawingEnabled || isInkInteractive;
 
   const fullWidth = Math.max(120, Math.floor(pageSize.width * scale));
@@ -958,6 +964,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
             width={inkWidth}
             opacity={inkOpacity}
             inputMode={inkInputMode}
+            penScrollHold={penScrollHold}
             straightenHighlighter={inkStraightenHighlighter}
             visible={inkVisible}
             sourceCanvasRef={canvasRef}
@@ -965,6 +972,7 @@ const BilingualPdfPage: React.FC<BilingualPdfPageProps> = ({
             onDeleteStroke={onDeleteInkStroke}
             onLassoAction={onLassoAction}
             onTouchFallbackHint={onInkTouchFallbackHint}
+            onPenScrollGesture={onPenScrollGesture}
           />
         )}
         </div>
@@ -1038,6 +1046,8 @@ export interface BilingualViewProps {
   inkHighlighterColor?: string;
   inkWidthPreset?: InkWidthPreset;
   inkInputMode?: InkInputMode;
+  penScrollHold?: boolean;
+  hasScrolledDuringHoldRef?: React.MutableRefObject<boolean>;
   inkStraightenHighlighter?: boolean;
   inkVisible?: boolean;
   inkToolbarCollapsed?: boolean;
@@ -1050,6 +1060,9 @@ export interface BilingualViewProps {
   onInkHighlighterColorChange?: (color: string) => void;
   onInkWidthPresetChange?: (preset: InkWidthPreset) => void;
   onInkInputModeChange?: (mode: InkInputMode) => void;
+  onPenScrollHoldChange?: (holding: boolean) => void;
+  onTogglePenScrollLock?: () => void;
+  onPenScrollGesture?: () => void;
   onInkStraightenHighlighterChange?: (enabled: boolean) => void;
   onToggleInkVisible?: () => void;
   onInkToolbarCollapsedChange?: (collapsed: boolean) => void;
@@ -1149,6 +1162,8 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   inkHighlighterColor = '#facc15',
   inkWidthPreset = 'medium',
   inkInputMode = 'pen_only',
+  penScrollHold = false,
+  hasScrolledDuringHoldRef,
   inkStraightenHighlighter = true,
   inkVisible = true,
   inkToolbarCollapsed = false,
@@ -1161,6 +1176,9 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   onInkHighlighterColorChange,
   onInkWidthPresetChange,
   onInkInputModeChange,
+  onPenScrollHoldChange,
+  onTogglePenScrollLock,
+  onPenScrollGesture,
   onInkStraightenHighlighterChange,
   onToggleInkVisible,
   onInkToolbarCollapsedChange,
@@ -1278,7 +1296,13 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
   const scratchpadOpenRef = useRef(scratchpadOpen);
   scratchpadOpenRef.current = scratchpadOpen;
 
-  const isInkActive = inkTool !== 'off';
+  const fallbackHoldScrolledRef = useRef<boolean>(false);
+  const effectiveHoldScrolledRef = hasScrolledDuringHoldRef ?? fallbackHoldScrolledRef;
+  const isInkActive = inkTool !== 'off' && inkInputMode !== 'scroll_only';
+  const showPenScrollFab =
+    Boolean(onCommitInkStroke && onDeleteInkStroke && onInkInputModeChange && onPenScrollHoldChange && onTogglePenScrollLock) &&
+    (inkInputMode === 'scroll_only' ||
+      (inkInputMode === 'pen_only' && ((inkTool !== 'off' && inkVisible) || scratchpadOpen)));
   const activeInkStyle = useMemo(
     () =>
       resolveInkStrokeStyle(
@@ -1316,13 +1340,13 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
 
   // Strict mutual exclusion: activating any freehand ink tool turns off rectangle highlight draw mode
   useEffect(() => {
-    if (inkTool !== 'off') {
+    if (isInkActive) {
       if (highlightDrawMode) {
         setHighlightDrawMode(false);
       }
       setSelectedHighlight(null);
     }
-  }, [inkTool, highlightDrawMode]);
+  }, [isInkActive, highlightDrawMode]);
 
   const longPress = useLongPress<BilingualLongPressPayload>({
     disabled: isInkActive || highlightDrawMode || editingSeqId !== null,
@@ -3400,12 +3424,14 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
                   inkWidth={activeInkStyle.width}
                   inkOpacity={activeInkStyle.opacity}
                   inkInputMode={inkInputMode}
+                  penScrollHold={penScrollHold}
                   inkStraightenHighlighter={inkStraightenHighlighter}
                   inkVisible={inkVisible}
                   onCommitInkStroke={onCommitInkStroke}
                   onDeleteInkStroke={onDeleteInkStroke}
                   onLassoAction={handlePdfLassoAction}
                   onInkTouchFallbackHint={onInkTouchFallbackHint}
+                  onPenScrollGesture={onPenScrollGesture}
                   registerPageEl={(p, el) => {
                     if (el) pdfPageElsRef.current.set(p, el);
                     else pdfPageElsRef.current.delete(p);
@@ -3645,6 +3671,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             pageNum={currentVisiblePage}
             strokes={inkStrokes}
             inputMode={inkInputMode}
+            penScrollHold={penScrollHold}
             penColor={inkPenColor}
             highlighterColor={inkHighlighterColor}
             widthPreset={inkWidthPreset}
@@ -3659,6 +3686,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             onUndo={onUndoInk}
             onRedo={onRedoInk}
             onInputModeChange={onInkInputModeChange}
+            onPenScrollGesture={onPenScrollGesture}
             onAskScratchpad={(p, dataUrl) => onAskScratchpad?.(p, dataUrl)}
             onSaveScratchpadToNote={(p, dataUrl) => onSaveScratchpadToNote?.(p, dataUrl)}
             onClose={() => onSetScratchpadOpen?.(false)}
@@ -5355,6 +5383,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             pageNum={currentVisiblePage}
             strokes={inkStrokes}
             inputMode={inkInputMode}
+            penScrollHold={penScrollHold}
             penColor={inkPenColor}
             highlighterColor={inkHighlighterColor}
             widthPreset={inkWidthPreset}
@@ -5369,6 +5398,7 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
             onUndo={onUndoInk}
             onRedo={onRedoInk}
             onInputModeChange={onInkInputModeChange}
+            onPenScrollGesture={onPenScrollGesture}
             onAskScratchpad={(p, dataUrl) => onAskScratchpad?.(p, dataUrl)}
             onSaveScratchpadToNote={(p, dataUrl) => onSaveScratchpadToNote?.(p, dataUrl)}
             onClose={() => onSetScratchpadOpen?.(false)}
@@ -5406,6 +5436,18 @@ export const BilingualView: React.FC<BilingualViewProps> = ({
           onClearPage={() => onClearInkPage?.(currentVisiblePage, 'pdf')}
           onCollapsedChange={onInkToolbarCollapsedChange}
           onDismissTouchFallbackHint={onDismissInkTouchFallbackHint}
+        />
+      )}
+
+      {/* Side Pen-Scroll Assist FAB (Hold for temporary pen scroll, Tap to lock scroll_only) */}
+      {showPenScrollFab && onPenScrollHoldChange && onTogglePenScrollLock && (
+        <PenScrollAssistFab
+          inputMode={inkInputMode}
+          isHolding={penScrollHold}
+          visible={showPenScrollFab}
+          hasScrolledDuringHoldRef={effectiveHoldScrolledRef}
+          onHoldChange={onPenScrollHoldChange}
+          onToggleScrollLock={onTogglePenScrollLock}
         />
       )}
 

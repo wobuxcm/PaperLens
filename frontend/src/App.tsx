@@ -467,6 +467,13 @@ export const App: React.FC = () => {
   );
   const [inkWidthPreset, setInkWidthPreset] = useState<InkWidthPreset>(initialInkPrefs.widthPreset);
   const [inkInputMode, setInkInputMode] = useState<InkInputMode>(initialInkPrefs.inputMode);
+  const inkInputModeRef = useRef<InkInputMode>(inkInputMode);
+  inkInputModeRef.current = inkInputMode;
+  const lastWritingInputModeRef = useRef<'pen_only' | 'all_pointers'>(
+    initialInkPrefs.inputMode === 'all_pointers' ? 'all_pointers' : 'pen_only',
+  );
+  const [penScrollHold, setPenScrollHold] = useState<boolean>(false);
+  const hasScrolledDuringHoldRef = useRef<boolean>(false);
   const [inkStraightenHighlighter, setInkStraightenHighlighter] = useState<boolean>(
     initialInkPrefs.straightenHighlighter,
   );
@@ -2899,15 +2906,42 @@ export const App: React.FC = () => {
     setInkTool(nextTool);
     if (nextTool !== 'off') {
       setInkVisible(true);
+      if (inkInputModeRef.current === 'scroll_only') {
+        setInkInputMode(lastWritingInputModeRef.current);
+      }
     }
   }, []);
 
   const handleInkInputModeChange = useCallback((nextMode: InkInputMode): void => {
     setInkInputMode(nextMode);
+    if (nextMode !== 'scroll_only') {
+      lastWritingInputModeRef.current = nextMode;
+    }
+    if (nextMode !== 'pen_only') {
+      setPenScrollHold(false);
+    }
     if (nextMode === 'all_pointers') {
       setShowInkTouchFallbackHint(false);
     }
   }, []);
+
+  const handleTogglePenScrollLock = useCallback((): void => {
+    if (inkInputModeRef.current === 'scroll_only') {
+      handleInkInputModeChange('pen_only');
+    } else {
+      handleInkInputModeChange('scroll_only');
+    }
+  }, [handleInkInputModeChange]);
+
+  const handlePenScrollGesture = useCallback((): void => {
+    hasScrolledDuringHoldRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (inkInputMode !== 'pen_only' || (inkTool === 'off' && !scratchpadOpen)) {
+      setPenScrollHold(false);
+    }
+  }, [inkInputMode, inkTool, scratchpadOpen, activePaper?.id, activeView]);
 
   const handleToggleInkVisible = useCallback((): void => {
     setInkVisible((prev) => !prev);
@@ -3755,6 +3789,8 @@ export const App: React.FC = () => {
                 inkHighlighterColor={inkHighlighterColor}
                 inkWidthPreset={inkWidthPreset}
                 inkInputMode={inkInputMode}
+                penScrollHold={penScrollHold}
+                hasScrolledDuringHoldRef={hasScrolledDuringHoldRef}
                 inkStraightenHighlighter={inkStraightenHighlighter}
                 inkVisible={inkVisible}
                 inkToolbarCollapsed={inkToolbarCollapsed}
@@ -3767,6 +3803,9 @@ export const App: React.FC = () => {
                 onInkHighlighterColorChange={setInkHighlighterColor}
                 onInkWidthPresetChange={setInkWidthPreset}
                 onInkInputModeChange={handleInkInputModeChange}
+                onPenScrollHoldChange={setPenScrollHold}
+                onTogglePenScrollLock={handleTogglePenScrollLock}
+                onPenScrollGesture={handlePenScrollGesture}
                 onInkStraightenHighlighterChange={setInkStraightenHighlighter}
                 onToggleInkVisible={handleToggleInkVisible}
                 onInkToolbarCollapsedChange={setInkToolbarCollapsed}
@@ -3840,6 +3879,8 @@ export const App: React.FC = () => {
                 inkHighlighterColor={inkHighlighterColor}
                 inkWidthPreset={inkWidthPreset}
                 inkInputMode={inkInputMode}
+                penScrollHold={penScrollHold}
+                hasScrolledDuringHoldRef={hasScrolledDuringHoldRef}
                 inkStraightenHighlighter={inkStraightenHighlighter}
                 inkVisible={inkVisible}
                 inkToolbarCollapsed={inkToolbarCollapsed}
@@ -3852,6 +3893,9 @@ export const App: React.FC = () => {
                 onInkHighlighterColorChange={setInkHighlighterColor}
                 onInkWidthPresetChange={setInkWidthPreset}
                 onInkInputModeChange={handleInkInputModeChange}
+                onPenScrollHoldChange={setPenScrollHold}
+                onTogglePenScrollLock={handleTogglePenScrollLock}
+                onPenScrollGesture={handlePenScrollGesture}
                 onInkStraightenHighlighterChange={setInkStraightenHighlighter}
                 onToggleInkVisible={handleToggleInkVisible}
                 onInkToolbarCollapsedChange={setInkToolbarCollapsed}

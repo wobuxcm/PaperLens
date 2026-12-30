@@ -8,6 +8,7 @@ import {
   Hand,
   Highlighter,
   Lasso,
+  Move,
   NotebookPen,
   Pen,
   PenTool,
@@ -121,7 +122,7 @@ function isValidWidthPreset(value: unknown): value is InkWidthPreset {
 }
 
 function isValidInputMode(value: unknown): value is InkInputMode {
-  return value === 'pen_only' || value === 'all_pointers';
+  return value === 'pen_only' || value === 'all_pointers' || value === 'scroll_only';
 }
 
 export function loadInkToolbarPrefs(): InkToolbarPrefs {
@@ -280,7 +281,14 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
     return () => window.clearTimeout(timer);
   }, [confirmClear]);
 
+  const isScrollOnly = inputMode === 'scroll_only';
+
   const toggleTool = (nextTool: Exclude<InkActiveTool, 'off'>): void => {
+    if (isScrollOnly) {
+      // Clicking a writing tool while in scroll_only resumes writing with that tool directly.
+      onToolChange(nextTool);
+      return;
+    }
     onToolChange(tool === nextTool ? 'off' : nextTool);
   };
 
@@ -290,9 +298,12 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
   const handleSelectColor = (hex: string): void => {
     if (tool === 'highlighter') {
       onHighlighterColorChange(hex);
+      if (isScrollOnly) {
+        onToolChange('highlighter');
+      }
     } else {
       onPenColorChange(hex);
-      if (tool === 'off' || tool === 'eraser' || tool === 'lasso') {
+      if (isScrollOnly || tool === 'off' || tool === 'eraser' || tool === 'lasso') {
         onToolChange('pen');
       }
     }
@@ -310,9 +321,10 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
     onClearPage();
   };
 
-  const showStyleRow = tool === 'pen' || tool === 'highlighter';
-  const activeToolLabel =
-    tool === 'pen'
+  const showStyleRow = (tool === 'pen' || tool === 'highlighter') && !isScrollOnly;
+  const activeToolLabel = isScrollOnly
+    ? '纯滑'
+    : tool === 'pen'
       ? '钢笔'
       : tool === 'highlighter'
         ? '荧光笔'
@@ -359,14 +371,16 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
         <div className="pl-ink-dock-fab-group">
           <button
             type="button"
-            className={`pl-ink-dock-fab ${tool !== 'off' ? 'is-active' : ''}`}
+            className={`pl-ink-dock-fab ${
+              isScrollOnly ? 'is-scroll-only' : tool !== 'off' ? 'is-active' : ''
+            }`}
             onClick={() => setCollapsed(false)}
             title="展开手写批注工具栏"
             aria-label="展开手写批注工具栏"
           >
-            <Pen size={15} />
+            {isScrollOnly ? <Move size={15} /> : <Pen size={15} />}
             <span>{activeToolLabel}</span>
-            {tool !== 'off' && (
+            {!isScrollOnly && tool !== 'off' && (
               <span
                 className="pl-ink-fab-swatch"
                 style={{ background: tool === 'highlighter' ? highlighterColor : penColor }}
@@ -393,10 +407,16 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
           <div className="pl-ink-dock-row">
             <button
               type="button"
-              className={`pl-ink-dock-btn ${tool === 'pen' ? 'is-active' : ''}`}
-              aria-pressed={tool === 'pen'}
+              className={`pl-ink-dock-btn ${
+                tool === 'pen' ? (isScrollOnly ? 'is-paused' : 'is-active') : ''
+              }`}
+              aria-pressed={tool === 'pen' && !isScrollOnly}
               onClick={() => toggleTool('pen')}
-              title="钢笔批注（再次点击退出书写）"
+              title={
+                isScrollOnly
+                  ? '钢笔（点击自动退出纯滑并恢复钢笔书写）'
+                  : '钢笔批注（再次点击退出书写）'
+              }
             >
               <Pen size={15} />
               <span className="pl-ink-btn-label">钢笔</span>
@@ -404,10 +424,16 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
 
             <button
               type="button"
-              className={`pl-ink-dock-btn ${tool === 'highlighter' ? 'is-active' : ''}`}
-              aria-pressed={tool === 'highlighter'}
+              className={`pl-ink-dock-btn ${
+                tool === 'highlighter' ? (isScrollOnly ? 'is-paused' : 'is-active') : ''
+              }`}
+              aria-pressed={tool === 'highlighter' && !isScrollOnly}
               onClick={() => toggleTool('highlighter')}
-              title="自由荧光笔（支持水平自动拉直）"
+              title={
+                isScrollOnly
+                  ? '荧光笔（点击自动退出纯滑并恢复荧光笔）'
+                  : '自由荧光笔（支持水平自动拉直）'
+              }
             >
               <Highlighter size={15} />
               <span className="pl-ink-btn-label">荧光笔</span>
@@ -415,10 +441,16 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
 
             <button
               type="button"
-              className={`pl-ink-dock-btn ${tool === 'eraser' ? 'is-active' : ''}`}
-              aria-pressed={tool === 'eraser'}
+              className={`pl-ink-dock-btn ${
+                tool === 'eraser' ? (isScrollOnly ? 'is-paused' : 'is-active') : ''
+              }`}
+              aria-pressed={tool === 'eraser' && !isScrollOnly}
               onClick={() => toggleTool('eraser')}
-              title="笔画橡皮（划过即擦除整笔）"
+              title={
+                isScrollOnly
+                  ? '橡皮（点击自动退出纯滑并启用橡皮）'
+                  : '笔画橡皮（划过即擦除整笔）'
+              }
             >
               <Eraser size={15} />
               <span className="pl-ink-btn-label">橡皮</span>
@@ -426,10 +458,16 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
 
             <button
               type="button"
-              className={`pl-ink-dock-btn ${tool === 'lasso' ? 'is-active' : ''}`}
-              aria-pressed={tool === 'lasso'}
+              className={`pl-ink-dock-btn ${
+                tool === 'lasso' ? (isScrollOnly ? 'is-paused' : 'is-active') : ''
+              }`}
+              aria-pressed={tool === 'lasso' && !isScrollOnly}
               onClick={() => toggleTool('lasso')}
-              title="套索圈选：将论文与手写笔迹一起问 AI、OCR 或记入笔记"
+              title={
+                isScrollOnly
+                  ? '圈问（点击自动退出纯滑并启用套索）'
+                  : '套索圈选：将论文与手写笔迹一起问 AI、OCR 或记入笔记'
+              }
             >
               <Lasso size={15} />
               <span className="pl-ink-btn-label">圈问</span>
@@ -492,21 +530,55 @@ export const InkFloatingToolbar: React.FC<InkFloatingToolbarProps> = ({
 
             <span className="pl-ink-divider" aria-hidden="true" />
 
-            <button
-              type="button"
-              className={`pl-ink-dock-btn is-mode-pill ${inputMode === 'all_pointers' ? 'is-amber' : ''}`}
-              onClick={() =>
-                onInputModeChange(inputMode === 'pen_only' ? 'all_pointers' : 'pen_only')
-              }
-              title={
-                inputMode === 'pen_only'
-                  ? '当前「笔写指滚」：触控笔书写，手指原生滚动与双指缩放（点击切换为通用笔）'
-                  : '当前「通用笔」：被动电容笔与手指均可书写（点击切回笔写指滚防误触）'
-              }
+            <div
+              className="pl-ink-mode-segment"
+              role="radiogroup"
+              aria-label="触控笔与滑动输入模式"
+              data-ink-mode-segment="true"
             >
-              {inputMode === 'pen_only' ? <PenTool size={14} /> : <Hand size={14} />}
-              <span>{inputMode === 'pen_only' ? '笔写指滚' : '通用笔'}</span>
-            </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={inputMode === 'pen_only'}
+                className={`pl-ink-mode-seg-btn ${inputMode === 'pen_only' ? 'is-active' : ''}`}
+                onClick={() => onInputModeChange('pen_only')}
+                title="笔写指滚：触控笔书写，手指原生滚动与双指缩放（配备侧边按住笔滑浮钮）"
+                data-ink-mode="pen_only"
+              >
+                <PenTool size={13} />
+                <span className="pl-ink-mode-full">笔写指滚</span>
+                <span className="pl-ink-mode-short">笔写</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={inputMode === 'scroll_only'}
+                className={`pl-ink-mode-seg-btn is-scroll ${
+                  inputMode === 'scroll_only' ? 'is-active' : ''
+                }`}
+                onClick={() => onInputModeChange('scroll_only')}
+                title="纯滑：触控笔与手指均直接滑动，不落笔且保留笔迹与点击联动"
+                data-ink-mode="scroll_only"
+              >
+                <Move size={13} />
+                <span>纯滑</span>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={inputMode === 'all_pointers'}
+                className={`pl-ink-mode-seg-btn is-amber ${
+                  inputMode === 'all_pointers' ? 'is-active' : ''
+                }`}
+                onClick={() => onInputModeChange('all_pointers')}
+                title="通用笔：被动电容笔与手指均可书写，双指缩放"
+                data-ink-mode="all_pointers"
+              >
+                <Hand size={13} />
+                <span className="pl-ink-mode-full">通用笔</span>
+                <span className="pl-ink-mode-short">通用</span>
+              </button>
+            </div>
 
             <button
               type="button"

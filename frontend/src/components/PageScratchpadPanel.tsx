@@ -245,6 +245,7 @@ export interface PageScratchpadPanelProps {
   pageNum: number;
   strokes: InkStrokeItem[];
   inputMode: InkInputMode;
+  penScrollHold?: boolean;
   penColor?: string;
   highlighterColor?: string;
   widthPreset?: InkWidthPreset;
@@ -260,6 +261,7 @@ export interface PageScratchpadPanelProps {
   onUndo?: () => void;
   onRedo?: () => void;
   onInputModeChange?: (mode: InkInputMode) => void;
+  onPenScrollGesture?: () => void;
   onAskScratchpad: (pageNum: number, dataUrl: string) => void;
   onSaveScratchpadToNote: (pageNum: number, dataUrl: string) => void;
   onClose?: () => void;
@@ -271,6 +273,7 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
   pageNum,
   strokes,
   inputMode,
+  penScrollHold = false,
   penColor: propPenColor,
   highlighterColor: propHighlighterColor,
   widthPreset: propWidthPreset,
@@ -286,6 +289,7 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
   onUndo,
   onRedo,
   onInputModeChange,
+  onPenScrollGesture,
   onAskScratchpad,
   onSaveScratchpadToNote,
   onClose,
@@ -441,6 +445,16 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
   useEffect(() => {
     cancelActiveGesture();
   }, [paperId, pageNum, localTool, isFullscreen, cancelActiveGesture]);
+
+  useEffect(() => {
+    if (!penScrollHold) {
+      return;
+    }
+    const cur = gestureRef.current;
+    if (cur && (cur.kind === 'draw' || cur.kind === 'erase' || cur.kind === 'lasso_draw')) {
+      cancelActiveGesture();
+    }
+  }, [penScrollHold, cancelActiveGesture]);
 
   useEffect(() => () => releaseActiveCanvas(), [releaseActiveCanvas]);
 
@@ -934,10 +948,14 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
         }
       }
 
-      // Middle-mouse button, explicit pan tool, Space-pan, OR single-finger touch in pen_only mode -> pan!
+      // Middle-mouse button, explicit pan tool, Space-pan, scroll_only mode, temporary penScrollHold,
+      // OR single-finger touch in pen_only mode -> pan!
       const isMiddleMouse = e.button === 1;
       const isSingleFingerPan = e.pointerType === 'touch' && inputMode === 'pen_only';
-      const shouldPan = isMiddleMouse || isSingleFingerPan || localTool === 'pan' || spacePanning;
+      const isScrollOnlyOrHold =
+        inputMode === 'scroll_only' || (inputMode === 'pen_only' && penScrollHold);
+      const shouldPan =
+        isMiddleMouse || isSingleFingerPan || isScrollOnlyOrHold || localTool === 'pan' || spacePanning;
 
       if (!shouldPan && e.button > 0) {
         return;
@@ -1031,6 +1049,7 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
       localTool,
       pageKey,
       paintTransientCanvas,
+      penScrollHold,
       runEraserSweep,
       screenToBoardNorm,
       screenToViewport,
@@ -1084,10 +1103,15 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
       e.stopPropagation();
 
       if (gesture.kind === 'pan') {
+        const dx = e.clientX - gesture.startClientX;
+        const dy = e.clientY - gesture.startClientY;
+        if (penScrollHold && Math.hypot(dx, dy) >= 2) {
+          onPenScrollGesture?.();
+        }
         applyCamera({
           scale: cameraRef.current.scale,
-          offsetX: gesture.startOffsetX + (e.clientX - gesture.startClientX),
-          offsetY: gesture.startOffsetY + (e.clientY - gesture.startClientY),
+          offsetX: gesture.startOffsetX + dx,
+          offsetY: gesture.startOffsetY + dy,
         });
         return;
       }
@@ -1151,7 +1175,15 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
       }
       scheduleCanvasPaint();
     },
-    [applyCamera, runEraserSweep, scheduleCanvasPaint, screenToBoardNorm, screenToViewport],
+    [
+      applyCamera,
+      onPenScrollGesture,
+      penScrollHold,
+      runEraserSweep,
+      scheduleCanvasPaint,
+      screenToBoardNorm,
+      screenToViewport,
+    ],
   );
 
   const finalizeGesture = useCallback(
@@ -1361,10 +1393,13 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
     return { left, top };
   }, [isMovingSelection, selectionRectVp, viewportSize.height, viewportSize.width]);
 
+  const isScrollPanActive =
+    inputMode === 'scroll_only' || (inputMode === 'pen_only' && penScrollHold);
+
   const viewportCursorClass =
     isPanningVisual || isMovingSelection
       ? 'is-grabbing'
-      : localTool === 'pan' || spacePanning
+      : localTool === 'pan' || spacePanning || isScrollPanActive
         ? 'is-pan-cursor'
         : localTool === 'eraser'
           ? 'is-eraser-cursor'
@@ -1623,18 +1658,44 @@ export const PageScratchpadPanel: React.FC<PageScratchpadPanelProps> = ({
           {onInputModeChange && (
             <button
               type="button"
-              className={`pl-scratchpad-mode-btn ${inputMode === 'all_pointers' ? 'is-amber' : ''}`}
-              onClick={() =>
-                onInputModeChange(inputMode === 'pen_only' ? 'all_pointers' : 'pen_only')
-              }
+              className={`pl-scratchpad-mode-btn ${
+                inputMode === 'all_pointers'
+                  ? 'is-amber'
+                  : inputMode === 'scroll_only'
+                    ? 'is-scroll-only'
+                    : ''
+              }`}
+              onClick={() => {
+                const nextMode: InkInputMode =
+                  inputMode === 'pen_only'
+                    ? 'scroll_only'
+                    : inputMode === 'scroll_only'
+                      ? 'all_pointers'
+                      : 'pen_only';
+                onInputModeChange(nextMode);
+              }}
               title={
                 inputMode === 'pen_only'
-                  ? '笔写指滚：触控笔书写，单指直接拖动画布，双指缩放'
-                  : '通用笔：手指或被动电容笔均可书写，双指缩放平移'
+                  ? '笔写指滚：触控笔书写，单指拖动画布，双指缩放（点击切为纯滑）'
+                  : inputMode === 'scroll_only'
+                    ? '纯滑：触控笔与手指均直接拖动画布、不落笔（点击切为通用笔）'
+                    : '通用笔：手指或被动电容笔均可书写，双指缩放平移（点击切回笔写指滚）'
               }
             >
-              {inputMode === 'pen_only' ? <PenTool size={12} /> : <Hand size={12} />}
-              <span>{inputMode === 'pen_only' ? '笔写' : '通用笔'}</span>
+              {inputMode === 'pen_only' ? (
+                <PenTool size={12} />
+              ) : inputMode === 'scroll_only' ? (
+                <Move size={12} />
+              ) : (
+                <Hand size={12} />
+              )}
+              <span>
+                {inputMode === 'pen_only'
+                  ? '笔写'
+                  : inputMode === 'scroll_only'
+                    ? '纯滑'
+                    : '通用笔'}
+              </span>
             </button>
           )}
 
