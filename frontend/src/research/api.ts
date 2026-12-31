@@ -69,6 +69,7 @@ export interface Answer {
 
 export type ChatMessageRole = 'user' | 'assistant' | 'summary';
 export type ChatContextMode = 'full' | 'focused';
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high';
 
 export interface ChatAttachmentDraft {
   id: string;
@@ -122,6 +123,13 @@ export interface ChatCompactResponse {
   compacted_count: number;
 }
 
+export const READER_PROFILE_MAX_CHARS = 1200;
+
+export interface ReaderProfile {
+  content: string;
+  updated_at: string | null;
+}
+
 export type ChatStreamEvent =
   | {
       type: 'meta';
@@ -133,6 +141,14 @@ export type ChatStreamEvent =
       notice?: string | null;
     }
   | { type: 'notice'; message: string }
+  | {
+      type: 'tool_status';
+      tool: string;
+      label: string;
+      status: 'running' | 'done' | 'error';
+      round: number;
+    }
+  | { type: 'thinking'; delta: string }
   | { type: 'delta'; delta: string }
   | {
       type: 'done';
@@ -329,6 +345,7 @@ export async function streamChatMessage(
       image_data_url?: string | null;
     }>;
     current_page: number;
+    thinking_effort?: ThinkingEffort;
   },
   onEvent: (event: ChatStreamEvent) => void,
   signal?: AbortSignal,
@@ -467,6 +484,10 @@ export const searchLibrary = (
   requestJson<GlobalSearchResponse>(
     `/api/search?q=${encodeURIComponent(query)}&scope=${encodeURIComponent(scope)}&limit=${limit}`,
   );
+export const getReaderProfile = (): Promise<ReaderProfile> =>
+  requestJson<ReaderProfile>('/api/reader-profile');
+export const saveReaderProfile = (content: string): Promise<ReaderProfile> =>
+  json<ReaderProfile>('/api/reader-profile', { content }, 'PUT');
 export const pageImage = (id: string, page: number, box: Box = [0, 0, 1, 1]) =>
   `${base(id)}/page-crop?page=${page}&x0=${box[0]}&y0=${box[1]}&x1=${box[2]}&y1=${box[3]}`;
 

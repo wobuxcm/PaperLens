@@ -7,8 +7,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
+  AlertCircle,
   BookmarkPlus,
   BookOpenCheck,
+  Brain,
   Check,
   ChevronDown,
   Copy,
@@ -23,6 +25,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  UserRound,
   X,
 } from 'lucide-react';
 import {
@@ -31,24 +34,28 @@ import {
   deleteChatSession,
   errorText,
   getChatSession,
+  getReaderProfile,
   listChatSessions,
   pageImage,
+  saveReaderProfile,
   streamChatMessage,
   type ChatAttachmentDraft,
   type ChatContextMode,
   type ChatMessageItem,
   type ChatSessionSummary,
   type ModelConfig,
+  type ThinkingEffort,
   type ToolTarget,
 } from './api';
 import type { PaperTools } from './ResearchTools';
+import { ReaderProfileDrawer } from './ReaderProfileDrawer';
 import { Dialog, ErrorLine } from './Shared';
-import { renderMarkdownNodes } from '../utils/markdown';
+import { renderMarkdownNodes, type RenderMarkdownOptions } from '../utils/markdown';
 import { VoiceInputButton } from '../components/VoiceInputButton';
 import { insertTextAtCursor } from '../utils/voiceRecorder';
 
 interface SlashCommandDef {
-  id: 'compact' | 'new' | 'summary' | 'latex' | 'note' | 'clear';
+  id: 'compact' | 'new' | 'summary' | 'latex' | 'note' | 'profile' | 'clear';
   cmd: string;
   label: string;
   desc: string;
@@ -86,6 +93,12 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     desc: '将最近一条 AI 回答一键记入右侧精读笔记并带页码锚点',
   },
   {
+    id: 'profile',
+    cmd: '/profile',
+    label: '个人阅读画像',
+    desc: '编辑全库跨论文生效的个人研究背景与回答偏好',
+  },
+  {
     id: 'clear',
     cmd: '/clear',
     label: '清空当前对话',
@@ -107,6 +120,56 @@ const ATTACHMENT_QUICK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }>
 ];
 
 const MAX_ATTACHMENTS = 3;
+const THINKING_EFFORT_STORAGE_KEY = 'paperlens.chat.thinkingEffort';
+
+interface ThinkingEffortOption {
+  value: ThinkingEffort;
+  shortLabel: string;
+  label: string;
+  desc: string;
+}
+
+const THINKING_EFFORT_OPTIONS: readonly ThinkingEffortOption[] = [
+  { value: 'off', shortLabel: '关', label: '关 · 极速', desc: '关闭深度思考，直出答案最快' },
+  { value: 'low', shortLabel: '轻', label: '轻', desc: '轻度推理，兼顾速度与条理' },
+  { value: 'medium', shortLabel: '中', label: '中 · 推荐', desc: '均衡深度思考与响应耗时' },
+  { value: 'high', shortLabel: '深', label: '深 · 推导', desc: '深入推导公式与多步论证' },
+];
+
+function isThinkingEffort(value: unknown): value is ThinkingEffort {
+  return value === 'off' || value === 'low' || value === 'medium' || value === 'high';
+}
+
+function readStoredThinkingEffort(): ThinkingEffort {
+  try {
+    const raw = window.localStorage.getItem(THINKING_EFFORT_STORAGE_KEY);
+    if (isThinkingEffort(raw)) {
+      return raw;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'medium';
+}
+
+type ChatMarkdownOptions = RenderMarkdownOptions & {
+  onPageCiteClick?: (pageNum: number) => void;
+  maxPageCount?: number;
+};
+
+function renderCompletedThinking(trace: string) {
+  const charCount = trace.length;
+  return (
+    <details className="pl-chat-thinking-details">
+      <summary>
+        <Brain size={12} />
+        <span>已深度思考（约 {charCount} 字）· 点击展开</span>
+        <ChevronDown size={12} className="pl-chat-thinking-caret" />
+      </summary>
+      <div className="pl-chat-thinking-body">{trace}</div>
+    </details>
+  );
+}
 
 function formatShortTime(iso: string): string {
   const date = new Date(iso);
@@ -167,6 +230,38 @@ function buildAttachmentFromTarget(
   };
 }
 
+interface ChatToolStep {
+  id: string;
+  tool: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  round: number;
+}
+
+function renderToolTrace(steps: ChatToolStep[], isOnly: boolean) {
+  if (steps.length === 0) return null;
+  return (
+    <div
+      className={`pl-chat-tool-trace${isOnly ? ' is-only' : ''}`}
+      role="status"
+      aria-label="跨库工具查阅进度"
+    >
+      {steps.map((step) => (
+        <div key={step.id} className={`pl-chat-tool-step is-${step.status}`}>
+          {step.status === 'running' ? (
+            <Loader2 size={12} className="spin" />
+          ) : step.status === 'done' ? (
+            <Check size={12} />
+          ) : (
+            <AlertCircle size={12} />
+          )}
+          <span>{step.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function PaperChat({
   paper,
   page,
@@ -185,6 +280,11 @@ export function PaperChat({
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [readerProfile, setReaderProfile] = useState('');
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState('');
 
   const [inputText, setInputText] = useState(() => target.initialPrompt ?? '');
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachmentDraft[]>(() => {
@@ -192,9 +292,16 @@ export function PaperChat({
     return initial ? [initial] : [];
   });
   const [selectedModel, setSelectedModel] = useState<string>(() => auth?.model ?? '');
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(readStoredThinkingEffort);
+  const [effortMenuOpen, setEffortMenuOpen] = useState(false);
 
   const [streaming, setStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
+  const [streamingThinking, setStreamingThinking] = useState('');
+  const [toolSteps, setToolSteps] = useState<ChatToolStep[]>([]);
+  const [completedToolTraces, setCompletedToolTraces] = useState<Record<string, ChatToolStep[]>>({});
+  const [completedThinkingTraces, setCompletedThinkingTraces] = useState<Record<string, string>>({});
   const [compacting, setCompacting] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -210,6 +317,8 @@ export function PaperChat({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesBoxRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const effortMenuRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const lastTargetNonceRef = useRef<number | undefined>(target.attachmentNonce);
   const prevPaperIdRef = useRef<string>(paper.id);
@@ -220,6 +329,51 @@ export function PaperChat({
       setSelectedModel(auth.model);
     }
   }, [auth?.model, selectedModel]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setProfileLoading(true);
+    setProfileError('');
+    void getReaderProfile()
+      .then((res) => {
+        if (!cancelled) {
+          setReaderProfile(res.content ?? '');
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setProfileError(errorText(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setProfileLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSaveReaderProfile = useCallback(async (nextContent: string): Promise<boolean> => {
+    setProfileSaving(true);
+    setProfileError('');
+    try {
+      const saved = await saveReaderProfile(nextContent);
+      setReaderProfile(saved.content ?? '');
+      setNotice(
+        saved.content.trim()
+          ? '已保存个人阅读画像，将自动带入所有论文的下一轮对话。'
+          : '已清空个人阅读画像。',
+      );
+      return true;
+    } catch (err) {
+      setProfileError(errorText(err));
+      return false;
+    } finally {
+      setProfileSaving(false);
+    }
+  }, []);
 
   const effectiveAuth: ModelConfig | null = useMemo(() => {
     if (!auth) return null;
@@ -232,6 +386,48 @@ export function PaperChat({
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId],
+  );
+
+  const currentEffortOption = useMemo(
+    () =>
+      THINKING_EFFORT_OPTIONS.find((opt) => opt.value === thinkingEffort) ??
+      THINKING_EFFORT_OPTIONS[2]!,
+    [thinkingEffort],
+  );
+
+  const { activeMsgCount, activeChars } = useMemo(() => {
+    let lastSummaryIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'summary') {
+        lastSummaryIdx = i;
+        break;
+      }
+    }
+    let count = 0;
+    let chars = 0;
+    for (let i = lastSummaryIdx + 1; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (!m) continue;
+      if (m.role === 'user' || m.role === 'assistant') {
+        count += 1;
+        chars += m.content.length;
+      }
+    }
+    return { activeMsgCount: count, activeChars: chars };
+  }, [messages]);
+
+  const showCompactSuggest =
+    !streaming &&
+    !compacting &&
+    Boolean(activeSessionId) &&
+    (activeMsgCount >= 14 || activeChars >= 16000);
+
+  const chatMdOptions = useMemo<ChatMarkdownOptions>(
+    () => ({
+      onPageCiteClick: (pNum: number) => jump(paper.id, pNum),
+      maxPageCount: paper.page_count,
+    }),
+    [jump, paper.id, paper.page_count],
   );
 
   const modelChoices = useMemo(() => {
@@ -275,6 +471,10 @@ export function PaperChat({
       abortRef.current?.abort();
       setStreaming(false);
       setStreamingText('');
+      setStreamingThinking('');
+      setToolSteps([]);
+      setCompletedToolTraces({});
+      setCompletedThinkingTraces({});
       setPendingAttachments([]);
       setNotice('');
       setError('');
@@ -344,12 +544,45 @@ export function PaperChat({
     el.style.height = `${Math.min(140, Math.max(38, el.scrollHeight))}px`;
   }, [inputText]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(THINKING_EFFORT_STORAGE_KEY, thinkingEffort);
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [thinkingEffort]);
+
+  useEffect(() => {
+    if (!modelMenuOpen && !effortMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const targetNode = ev.target as Node;
+      if (modelMenuOpen && modelMenuRef.current && !modelMenuRef.current.contains(targetNode)) {
+        setModelMenuOpen(false);
+      }
+      if (effortMenuOpen && effortMenuRef.current && !effortMenuRef.current.contains(targetNode)) {
+        setEffortMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setModelMenuOpen(false);
+        setEffortMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [modelMenuOpen, effortMenuOpen]);
+
   // Auto-scroll message viewport when near bottom
   useEffect(() => {
     if (isNearBottomRef.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: streaming ? 'auto' : 'smooth', block: 'end' });
     }
-  }, [messages.length, streamingText, streaming]);
+  }, [messages.length, streamingText, streamingThinking.length, streaming, toolSteps.length]);
 
   // Cleanup abort on unmount
   useEffect(() => {
@@ -543,6 +776,8 @@ export function PaperChat({
       setMessages((prev) => [...prev, optimisticUser]);
       setStreaming(true);
       setStreamingText('');
+      setStreamingThinking('');
+      setToolSteps([]);
       isNearBottomRef.current = true;
 
       const controller = new AbortController();
@@ -550,6 +785,8 @@ export function PaperChat({
       let receivedMeta = false;
       let receivedDone = false;
       let accumulated = '';
+      let accumulatedThinking = '';
+      let turnToolSteps: ChatToolStep[] = [];
 
       try {
         await streamChatMessage(
@@ -566,6 +803,7 @@ export function PaperChat({
               image_data_url: a.image_data_url ?? null,
             })),
             current_page: page,
+            thinking_effort: thinkingEffort,
           },
           (event) => {
             if (event.type === 'meta') {
@@ -583,13 +821,80 @@ export function PaperChat({
               });
             } else if (event.type === 'notice') {
               setNotice(event.message);
+            } else if (event.type === 'tool_status') {
+              if (event.status === 'running') {
+                turnToolSteps = [
+                  ...turnToolSteps,
+                  {
+                    id: `${event.round}-${event.tool}-${turnToolSteps.length}`,
+                    tool: event.tool,
+                    label: event.label,
+                    status: 'running',
+                    round: event.round,
+                  },
+                ];
+              } else {
+                const next = turnToolSteps.slice();
+                let updatedIdx = -1;
+                for (let i = next.length - 1; i >= 0; i -= 1) {
+                  const candidate = next[i];
+                  if (
+                    candidate &&
+                    candidate.round === event.round &&
+                    candidate.tool === event.tool &&
+                    candidate.status === 'running'
+                  ) {
+                    updatedIdx = i;
+                    break;
+                  }
+                }
+                if (updatedIdx >= 0) {
+                  const targetStep = next[updatedIdx];
+                  if (targetStep) {
+                    next[updatedIdx] = {
+                      ...targetStep,
+                      label: event.label,
+                      status: event.status,
+                    };
+                  }
+                } else {
+                  next.push({
+                    id: `${event.round}-${event.tool}-${next.length}`,
+                    tool: event.tool,
+                    label: event.label,
+                    status: event.status,
+                    round: event.round,
+                  });
+                }
+                turnToolSteps = next;
+              }
+              setToolSteps(turnToolSteps);
+            } else if (event.type === 'thinking') {
+              accumulatedThinking += event.delta;
+              setStreamingThinking(accumulatedThinking);
             } else if (event.type === 'delta') {
               accumulated += event.delta;
               setStreamingText(accumulated);
             } else if (event.type === 'done') {
               receivedDone = true;
+              const finishedSteps = turnToolSteps.slice();
+              if (finishedSteps.length > 0) {
+                setCompletedToolTraces((prev) => ({
+                  ...prev,
+                  [event.assistant_message.id]: finishedSteps,
+                }));
+              }
+              const trimmedThinking = accumulatedThinking.trim();
+              if (trimmedThinking) {
+                setCompletedThinkingTraces((prev) => ({
+                  ...prev,
+                  [event.assistant_message.id]: trimmedThinking,
+                }));
+              }
               setMessages((prev) => [...prev, event.assistant_message]);
               setStreamingText('');
+              setStreamingThinking('');
+              setToolSteps([]);
               setSessions((prev) => {
                 const rest = prev.filter((s) => s.id !== event.session.id);
                 return [event.session, ...rest];
@@ -602,10 +907,18 @@ export function PaperChat({
         );
 
         if (!receivedDone && accumulated.trim()) {
+          const partialId = `partial_${Date.now()}`;
+          const trimmedThinking = accumulatedThinking.trim();
+          if (trimmedThinking) {
+            setCompletedThinkingTraces((prev) => ({
+              ...prev,
+              [partialId]: trimmedThinking,
+            }));
+          }
           setMessages((prev) => [
             ...prev,
             {
-              id: `partial_${Date.now()}`,
+              id: partialId,
               session_id: sid,
               paper_id: paper.id,
               role: 'assistant',
@@ -619,10 +932,18 @@ export function PaperChat({
       } catch (err: unknown) {
         if (controller.signal.aborted) {
           if (accumulated.trim()) {
+            const abortedId = `aborted_${Date.now()}`;
+            const trimmedThinking = accumulatedThinking.trim();
+            if (trimmedThinking) {
+              setCompletedThinkingTraces((prev) => ({
+                ...prev,
+                [abortedId]: trimmedThinking,
+              }));
+            }
             setMessages((prev) => [
               ...prev,
               {
-                id: `aborted_${Date.now()}`,
+                id: abortedId,
                 session_id: sid,
                 paper_id: paper.id,
                 role: 'assistant',
@@ -646,9 +967,11 @@ export function PaperChat({
         abortRef.current = null;
         setStreaming(false);
         setStreamingText('');
+        setStreamingThinking('');
+        setToolSteps([]);
       }
     },
-    [activeSessionId, compacting, effectiveAuth, inputText, page, paper.id, pendingAttachments, streaming],
+    [activeSessionId, compacting, effectiveAuth, inputText, page, paper.id, pendingAttachments, streaming, thinkingEffort],
   );
 
   const executeSlashCommand = useCallback(
@@ -686,6 +1009,11 @@ export function PaperChat({
           return;
         }
         await handleSaveMessageToNote(latestAssistant);
+        return;
+      }
+      if (cmdId === 'profile') {
+        setSessionsDrawerOpen(false);
+        setProfileDrawerOpen((prev) => !prev);
         return;
       }
       if (cmdId === 'clear') {
@@ -776,9 +1104,32 @@ export function PaperChat({
       </button>
       <button
         type="button"
+        className={`pl-small pl-chat-head-btn ${profileDrawerOpen ? 'chosen' : ''}`}
+        aria-pressed={profileDrawerOpen}
+        onClick={() => {
+          setSessionsDrawerOpen(false);
+          setProfileDrawerOpen((prev) => !prev);
+        }}
+        title={
+          readerProfile.trim()
+            ? '编辑个人阅读画像（已启用，跨论文生效 · /profile）'
+            : '设置个人阅读画像（跨论文生效 · /profile）'
+        }
+      >
+        <UserRound size={14} />
+        <span>画像</span>
+        {readerProfile.trim().length > 0 && (
+          <span className="pl-chat-profile-dot" aria-label="已填写阅读画像" />
+        )}
+      </button>
+      <button
+        type="button"
         className={`pl-small pl-chat-head-btn ${sessionsDrawerOpen ? 'chosen' : ''}`}
         aria-pressed={sessionsDrawerOpen}
-        onClick={() => setSessionsDrawerOpen((prev) => !prev)}
+        onClick={() => {
+          setProfileDrawerOpen(false);
+          setSessionsDrawerOpen((prev) => !prev);
+        }}
         title="切换或管理本篇论文的历史会话"
       >
         <History size={14} />
@@ -822,22 +1173,110 @@ export function PaperChat({
                 已压缩
               </span>
             )}
+            {showCompactSuggest && (
+              <button
+                type="button"
+                className="pl-chat-compact-suggest-btn"
+                title={`当前活跃 ${activeMsgCount} 条消息（约 ${activeChars} 字），点击执行 /compact 压缩上下文省额度`}
+                onClick={() => void handleCompactSession()}
+              >
+                <Minimize2 size={11} />
+                对话较长 · 压缩
+              </button>
+            )}
           </div>
           <div className="pl-chat-ribbon-right">
+            {effectiveAuth && (
+              <div className="pl-chat-effort-picker" ref={effortMenuRef}>
+                <button
+                  type="button"
+                  className="pl-chat-effort-btn"
+                  aria-label="选择思考强度"
+                  aria-haspopup="listbox"
+                  aria-expanded={effortMenuOpen}
+                  disabled={streaming || compacting}
+                  onClick={() => {
+                    setModelMenuOpen(false);
+                    setEffortMenuOpen((v) => !v);
+                  }}
+                  title={`思考强度：${currentEffortOption.label}（${currentEffortOption.desc}）`}
+                >
+                  <Brain size={12} />
+                  <span>思考: {currentEffortOption.shortLabel}</span>
+                  <ChevronDown size={11} className={effortMenuOpen ? 'is-open' : ''} />
+                </button>
+                {effortMenuOpen && (
+                  <div className="pl-chat-effort-menu" role="listbox" aria-label="思考强度选项">
+                    {THINKING_EFFORT_OPTIONS.map((opt) => {
+                      const isCurrent = opt.value === thinkingEffort;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          className={`pl-chat-effort-option${isCurrent ? ' is-active' : ''}`}
+                          onClick={() => {
+                            setThinkingEffort(opt.value);
+                            setEffortMenuOpen(false);
+                          }}
+                        >
+                          <div className="pl-chat-effort-option-text">
+                            <span className="pl-chat-effort-option-label">{opt.label}</span>
+                            <span className="pl-chat-effort-option-desc">{opt.desc}</span>
+                          </div>
+                          {isCurrent && <Check size={12} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             {effectiveAuth && modelChoices.length > 1 ? (
-              <select
-                className="pl-chat-model-select"
-                aria-label="选择对话模型"
-                value={selectedModel || effectiveAuth.model || ''}
-                disabled={streaming || compacting}
-                onChange={(e) => setSelectedModel(e.target.value)}
-              >
-                {modelChoices.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+              <div className="pl-chat-model-picker" ref={modelMenuRef}>
+                <button
+                  type="button"
+                  className="pl-chat-model-btn"
+                  aria-label="选择对话模型"
+                  aria-haspopup="listbox"
+                  aria-expanded={modelMenuOpen}
+                  disabled={streaming || compacting}
+                  onClick={() => {
+                    setEffortMenuOpen(false);
+                    setModelMenuOpen((v) => !v);
+                  }}
+                  title={`当前模型：${selectedModel || effectiveAuth.model || ''}`}
+                >
+                  <span className="pl-chat-model-btn-label">
+                    {selectedModel || effectiveAuth.model || ''}
+                  </span>
+                  <ChevronDown size={12} className={modelMenuOpen ? 'is-open' : ''} />
+                </button>
+                {modelMenuOpen && (
+                  <div className="pl-chat-model-menu" role="listbox" aria-label="可用模型列表">
+                    {modelChoices.map((m) => {
+                      const isCurrent = m === (selectedModel || effectiveAuth.model || '');
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          className={`pl-chat-model-option${isCurrent ? ' is-active' : ''}`}
+                          onClick={() => {
+                            setSelectedModel(m);
+                            setModelMenuOpen(false);
+                          }}
+                        >
+                          <span>{m}</span>
+                          {isCurrent && <Check size={12} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             ) : effectiveAuth?.model ? (
               <span className="pl-chat-model-tag" title="当前对话模型">
                 {effectiveAuth.model}
@@ -850,6 +1289,18 @@ export function PaperChat({
             )}
           </div>
         </div>
+
+        {/* Collapsible Reader Profile Drawer */}
+        {profileDrawerOpen && (
+          <ReaderProfileDrawer
+            value={readerProfile}
+            loading={profileLoading}
+            saving={profileSaving}
+            error={profileError}
+            onSave={handleSaveReaderProfile}
+            onClose={() => setProfileDrawerOpen(false)}
+          />
+        )}
 
         {/* Collapsible Session Switcher Drawer */}
         {sessionsDrawerOpen && (
@@ -929,8 +1380,8 @@ export function PaperChat({
               </div>
               <h3>整篇论文已在上下文中</h3>
               <p>
-                直接提问、用左下角「圈问」套索把公式或图表带进对话，或输入 <code>/</code> 呼出{' '}
-                <code>/compact</code>、<code>/new</code>、<code>/latex</code> 等快捷命令。
+                直接提问、用左下角「圈问」套索带入公式图表，或输入 <code>/</code> 呼出{' '}
+                <code>/compact</code>、<code>/latex</code> 等命令；也支持跨库检索论文、读取个人笔记与查外部参考文献。
               </p>
               <div className="pl-chat-starters">
                 {STARTER_PROMPTS.map((prompt) => (
@@ -1013,10 +1464,14 @@ export function PaperChat({
             }
 
             const citedPages = extractCitedPages(msg.content, paper.page_count);
+            const msgToolTrace = completedToolTraces[msg.id] ?? [];
+            const msgThinkingTrace = completedThinkingTraces[msg.id] ?? '';
             return (
               <div key={msg.id} className="pl-chat-msg is-assistant">
                 <div className="pl-chat-bubble is-assistant">
-                  <div className="pl-md-body">{renderMarkdownNodes(msg.content)}</div>
+                  {renderToolTrace(msgToolTrace, false)}
+                  {msgThinkingTrace ? renderCompletedThinking(msgThinkingTrace) : null}
+                  <div className="pl-md-body">{renderMarkdownNodes(msg.content, chatMdOptions)}</div>
                   <div className="pl-chat-msg-footer">
                     <div className="pl-chat-msg-actions">
                       <button
@@ -1061,17 +1516,31 @@ export function PaperChat({
           {streaming && (
             <div className="pl-chat-msg is-assistant is-streaming">
               <div className="pl-chat-bubble is-assistant">
+                {renderToolTrace(toolSteps, !streamingText && !streamingThinking)}
+                {streamingThinking ? (
+                  streamingText ? (
+                    renderCompletedThinking(streamingThinking)
+                  ) : (
+                    <div className="pl-chat-thinking-box" role="status" aria-label="正在深度思考">
+                      <div className="pl-chat-thinking-head">
+                        <Loader2 size={12} className="spin" />
+                        <span>正在深度思考…</span>
+                      </div>
+                      <div className="pl-chat-thinking-body">{streamingThinking}</div>
+                    </div>
+                  )
+                ) : null}
                 {streamingText ? (
                   <div className="pl-md-body">
-                    {renderMarkdownNodes(streamingText)}
+                    {renderMarkdownNodes(streamingText, chatMdOptions)}
                     <span className="pl-chat-stream-cursor" aria-hidden="true" />
                   </div>
-                ) : (
+                ) : !streamingThinking && toolSteps.length === 0 ? (
                   <div className="pl-chat-thinking">
                     <Loader2 size={14} className="spin" />
                     <span>正在结合整篇论文思考…</span>
                   </div>
-                )}
+                ) : null}
               </div>
             </div>
           )}

@@ -2,20 +2,27 @@ import React from 'react';
 import { MathText } from '../research/MathContent';
 
 export type ImageClickHandler = (src: string, alt: string) => void;
+export type PageCitationClickHandler = (pageNum: number) => void;
 
 export interface RenderMarkdownOptions {
   onImageClick?: ImageClickHandler;
+  onPageCiteClick?: PageCitationClickHandler;
+  maxPageCount?: number;
 }
 
 export interface AcademicMarkdownProps {
   content: string;
   className?: string;
   onImageClick?: ImageClickHandler;
+  onPageCiteClick?: PageCitationClickHandler;
+  maxPageCount?: number;
 }
 
 export interface InlineRichTextProps {
   text: string;
   onImageClick?: ImageClickHandler;
+  onPageCiteClick?: PageCitationClickHandler;
+  maxPageCount?: number;
 }
 
 type ProtectedToken =
@@ -30,6 +37,11 @@ const PLACEHOLDER_SPLIT_RE = /\u0000PLM(\d+)\u0000/g;
 const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 const INLINE_MATH_HINT_RE = /[\\^_=+\-*/<>α-ωΑ-Ω\u2200-\u22FF]/;
 const CURRENCY_TEXT_RE = /^\d[\d,.]*\s+[A-Za-z]{2,}/;
+const INLINE_PAGE_CITE_BLOCK_RE =
+  /\[([Pp]\.\s*\d+(?:[ \t]*[·•・][ \t]*[A-Za-z]+\d+(?:[ \t]*[-–—~][ \t]*[A-Za-z]*\d+)?)?(?:[ \t]*(?:[,，、]|[-–—~])[ \t]*[Pp]\.\s*\d+(?:[ \t]*[·•・][ \t]*[A-Za-z]+\d+(?:[ \t]*[-–—~][ \t]*[A-Za-z]*\d+)?)?)*)\]/g;
+const INLINE_PAGE_CITE_ITEM_RE =
+  /[Pp]\.\s*(\d+)(?:[ \t]*[·•・][ \t]*([A-Za-z]+\d+(?:[ \t]*[-–—~][ \t]*[A-Za-z]*\d+)?))?/g;
+const CROSS_PAPER_TITLE_PREFIX_RE = /》[*_~ \t\u00a0]*$/;
 
 /**
  * Whitelist-only image URL validator to prevent external tracking leaks and XSS.
@@ -240,10 +252,121 @@ function isolateProtectedInlineSpans(rawText: string): {
   return { masked, tokens };
 }
 
+function getValidMaxPageCount(maxPageCount: number | undefined): number | undefined {
+  if (typeof maxPageCount === 'number' && Number.isInteger(maxPageCount) && maxPageCount > 0) {
+    return maxPageCount;
+  }
+  return undefined;
+}
+
+function renderTextWithPageCitations(
+  text: string,
+  precedingText: string,
+  onPageCiteClick: PageCitationClickHandler | undefined,
+  maxPageCount: number | undefined,
+  keyPrefix: string,
+): React.ReactNode[] {
+  if (!text || !onPageCiteClick || !text.includes('[')) {
+    return text ? [text] : [];
+  }
+
+  const validMaxPage = getValidMaxPageCount(maxPageCount);
+  const blockRe = new RegExp(INLINE_PAGE_CITE_BLOCK_RE.source, 'g');
+  const nodes: React.ReactNode[] = [];
+  let lastIdx = 0;
+  let match = blockRe.exec(text);
+  let idx = 0;
+
+  while (match !== null) {
+    const inner = match[1];
+    if (typeof inner !== 'string') {
+      match = blockRe.exec(text);
+      continue;
+    }
+
+    // Keep cross-paper citations (e.g. `《Other Paper》[P.3]` or `《Other Paper》 [P.3]`) as plain text
+    const prefixBeforeMatch = precedingText + text.slice(0, match.index);
+    if (CROSS_PAPER_TITLE_PREFIX_RE.test(prefixBeforeMatch)) {
+      match = blockRe.exec(text);
+      continue;
+    }
+
+    const itemRe = new RegExp(INLINE_PAGE_CITE_ITEM_RE.source, 'g');
+    const innerNodes: React.ReactNode[] = [];
+    let innerLastIdx = 0;
+    let validCount = 0;
+    let itemMatch = itemRe.exec(inner);
+    let itemIdx = 0;
+
+    while (itemMatch !== null) {
+      if (itemMatch.index > innerLastIdx) {
+        innerNodes.push(inner.slice(innerLastIdx, itemMatch.index));
+      }
+
+      const pageStr = itemMatch[1];
+      const pageNum = typeof pageStr === 'string' ? Number.parseInt(pageStr, 10) : Number.NaN;
+      const isValidPage =
+        Number.isInteger(pageNum) &&
+        pageNum >= 1 &&
+        (validMaxPage === undefined || pageNum <= validMaxPage);
+
+      if (isValidPage) {
+        const sentenceRef = itemMatch[2];
+        const label =
+          typeof sentenceRef === 'string' && sentenceRef.trim()
+            ? `P.${pageNum} · ${sentenceRef.trim()}`
+            : `P.${pageNum}`;
+        innerNodes.push(
+          <button
+            key={`${keyPrefix}-pc-${idx}-${itemIdx++}`}
+            type="button"
+            className="pl-inline-page-cite"
+            onClick={() => onPageCiteClick(pageNum)}
+            title={`跳转到论文第 ${pageNum} 页`}
+          >
+            {label}
+          </button>,
+        );
+        validCount += 1;
+      } else {
+        innerNodes.push(itemMatch[0]);
+      }
+
+      innerLastIdx = itemMatch.index + itemMatch[0].length;
+      itemMatch = itemRe.exec(inner);
+    }
+
+    if (innerLastIdx < inner.length) {
+      innerNodes.push(inner.slice(innerLastIdx));
+    }
+
+    if (validCount > 0) {
+      if (match.index > lastIdx) {
+        nodes.push(text.slice(lastIdx, match.index));
+      }
+      nodes.push(...innerNodes);
+      lastIdx = match.index + match[0].length;
+      idx += 1;
+    }
+
+    match = blockRe.exec(text);
+  }
+
+  if (lastIdx === 0) {
+    return [text];
+  }
+  if (lastIdx < text.length) {
+    nodes.push(text.slice(lastIdx));
+  }
+  return nodes;
+}
+
 function hydratePlaceholders(
   chunk: string,
   tokens: ProtectedToken[],
   keyPrefix: string,
+  options?: RenderMarkdownOptions,
+  outerPrefix = '',
 ): React.ReactNode[] {
   if (!chunk) {
     return [];
@@ -256,7 +379,15 @@ function hydratePlaceholders(
 
   while (match !== null) {
     if (match.index > lastIdx) {
-      nodes.push(chunk.slice(lastIdx, match.index));
+      nodes.push(
+        ...renderTextWithPageCitations(
+          chunk.slice(lastIdx, match.index),
+          outerPrefix + chunk.slice(0, lastIdx),
+          options?.onPageCiteClick,
+          options?.maxPageCount,
+          `${keyPrefix}-seg-${pieceIdx}`,
+        ),
+      );
     }
     const tokenIdx = Number(match[1]);
     const token = tokens[tokenIdx];
@@ -285,7 +416,15 @@ function hydratePlaceholders(
   }
 
   if (lastIdx < chunk.length) {
-    nodes.push(chunk.slice(lastIdx));
+    nodes.push(
+      ...renderTextWithPageCitations(
+        chunk.slice(lastIdx),
+        outerPrefix + chunk.slice(0, lastIdx),
+        options?.onPageCiteClick,
+        options?.maxPageCount,
+        `${keyPrefix}-tail`,
+      ),
+    );
   }
   return nodes;
 }
@@ -339,22 +478,24 @@ function renderInlineImageNode(
 }
 
 const INLINE_FORMATTING_RE =
-  /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*|\*\*([^\s*\n](?:[^\n]*?[^\s*\n])?)\*\*|\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*|~~([^\s~\n](?:[^\n]*?[^\s~\n])?)~~/g;
+  /!\[([^\]]*)\]\(([^)\s]+)\)|\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\((https?:\/\/[^\s)]+)\)|\*\*\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*\*\*|\*\*([^\s*\n](?:[^\n]*?[^\s*\n])?)\*\*|\*([^\s*\n](?:[^*\n]*?[^\s*\n])?)\*|~~([^\s~\n](?:[^\n]*?[^\s~\n])?)~~/g;
 
 function parseInlineFormatting(
   masked: string,
   tokens: ProtectedToken[],
-  onImageClick: ImageClickHandler | undefined,
+  options: RenderMarkdownOptions | undefined,
   keyPrefix: string,
   depth: number,
+  outerPrefix = '',
 ): React.ReactNode[] {
   if (!masked) {
     return [];
   }
   if (depth > 4) {
-    return hydratePlaceholders(masked, tokens, `${keyPrefix}-d${depth}`);
+    return hydratePlaceholders(masked, tokens, `${keyPrefix}-d${depth}`, options, outerPrefix);
   }
 
+  const onImageClick = options?.onImageClick;
   const re = new RegExp(INLINE_FORMATTING_RE.source, 'g');
   const nodes: React.ReactNode[] = [];
   let lastIdx = 0;
@@ -368,20 +509,24 @@ function parseInlineFormatting(
           masked.slice(lastIdx, match.index),
           tokens,
           `${keyPrefix}-p-${idx++}`,
+          options,
+          outerPrefix + masked.slice(0, lastIdx),
         ),
       );
     }
 
     const itemKey = `${keyPrefix}-m-${idx++}`;
+    const nestedOuterPrefix = outerPrefix + masked.slice(0, match.index);
     if (typeof match[2] === 'string') {
       // Image ![alt](url)
       const altText = restoreRawTextFromPlaceholders(match[1] ?? '', tokens);
       const urlText = restoreRawTextFromPlaceholders(match[2], tokens);
       nodes.push(renderInlineImageNode(altText, urlText, itemKey, onImageClick));
     } else if (typeof match[4] === 'string') {
-      // Safe HTTP(S) link [label](https://...)
+      // Safe HTTP(S) link [label](https://...) — disable page-cite buttons inside links
       const label = match[3] ?? '';
       const href = restoreRawTextFromPlaceholders(match[4], tokens);
+      const linkInnerOptions: RenderMarkdownOptions = { onImageClick };
       nodes.push(
         <a
           key={itemKey}
@@ -390,7 +535,14 @@ function parseInlineFormatting(
           target="_blank"
           rel="noopener noreferrer"
         >
-          {parseInlineFormatting(label, tokens, onImageClick, `${itemKey}-a`, depth + 1)}
+          {parseInlineFormatting(
+            label,
+            tokens,
+            linkInnerOptions,
+            `${itemKey}-a`,
+            depth + 1,
+            '',
+          )}
         </a>,
       );
     } else if (typeof match[5] === 'string') {
@@ -398,7 +550,14 @@ function parseInlineFormatting(
       nodes.push(
         <strong key={itemKey}>
           <em>
-            {parseInlineFormatting(match[5], tokens, onImageClick, `${itemKey}-bi`, depth + 1)}
+            {parseInlineFormatting(
+              match[5],
+              tokens,
+              options,
+              `${itemKey}-bi`,
+              depth + 1,
+              nestedOuterPrefix,
+            )}
           </em>
         </strong>,
       );
@@ -406,21 +565,42 @@ function parseInlineFormatting(
       // Bold **...**
       nodes.push(
         <strong key={itemKey}>
-          {parseInlineFormatting(match[6], tokens, onImageClick, `${itemKey}-b`, depth + 1)}
+          {parseInlineFormatting(
+            match[6],
+            tokens,
+            options,
+            `${itemKey}-b`,
+            depth + 1,
+            nestedOuterPrefix,
+          )}
         </strong>,
       );
     } else if (typeof match[7] === 'string') {
       // Italic *...*
       nodes.push(
         <em key={itemKey}>
-          {parseInlineFormatting(match[7], tokens, onImageClick, `${itemKey}-i`, depth + 1)}
+          {parseInlineFormatting(
+            match[7],
+            tokens,
+            options,
+            `${itemKey}-i`,
+            depth + 1,
+            nestedOuterPrefix,
+          )}
         </em>,
       );
     } else if (typeof match[8] === 'string') {
       // Strikethrough ~~...~~
       nodes.push(
         <del key={itemKey}>
-          {parseInlineFormatting(match[8], tokens, onImageClick, `${itemKey}-s`, depth + 1)}
+          {parseInlineFormatting(
+            match[8],
+            tokens,
+            options,
+            `${itemKey}-s`,
+            depth + 1,
+            nestedOuterPrefix,
+          )}
         </del>,
       );
     }
@@ -431,7 +611,13 @@ function parseInlineFormatting(
 
   if (lastIdx < masked.length) {
     nodes.push(
-      ...hydratePlaceholders(masked.slice(lastIdx), tokens, `${keyPrefix}-tail`),
+      ...hydratePlaceholders(
+        masked.slice(lastIdx),
+        tokens,
+        `${keyPrefix}-tail`,
+        options,
+        outerPrefix + masked.slice(0, lastIdx),
+      ),
     );
   }
 
@@ -440,13 +626,13 @@ function parseInlineFormatting(
 
 function renderInlineRichNodes(
   text: string,
-  onImageClick: ImageClickHandler | undefined,
+  options: RenderMarkdownOptions | undefined,
   keyPrefix: string,
 ): React.ReactNode[] {
   const { masked, tokens } = isolateProtectedInlineSpans(text);
   // Preserve explicit line breaks inside inline text without adding stray breaks around display math
   if (!masked.includes('\n')) {
-    return parseInlineFormatting(masked, tokens, onImageClick, keyPrefix, 0);
+    return parseInlineFormatting(masked, tokens, options, keyPrefix, 0, '');
   }
 
   const lines = masked.split('\n');
@@ -470,7 +656,7 @@ function renderInlineRichNodes(
 
     if (line.length > 0) {
       out.push(
-        ...parseInlineFormatting(line, tokens, onImageClick, `${keyPrefix}-ln-${i}`, 0),
+        ...parseInlineFormatting(line, tokens, options, `${keyPrefix}-ln-${i}`, 0, ''),
       );
     }
   }
@@ -775,7 +961,7 @@ function renderMarkdownBlocks(
       const level = headingMatch[1].length;
       const headingNodes = renderInlineRichNodes(
         headingMatch[2],
-        onImageClick,
+        options,
         `${blockKey}-h`,
       );
       if (level === 1) {
@@ -854,7 +1040,7 @@ function renderMarkdownBlocks(
                     key={`${blockKey}-th-${ci}`}
                     style={aligns[ci] ? { textAlign: aligns[ci] } : undefined}
                   >
-                    {renderInlineRichNodes(cell, onImageClick, `${blockKey}-thc-${ci}`)}
+                    {renderInlineRichNodes(cell, options, `${blockKey}-thc-${ci}`)}
                   </th>
                 ))}
               </tr>
@@ -869,7 +1055,7 @@ function renderMarkdownBlocks(
                     >
                       {renderInlineRichNodes(
                         row[ci] ?? '',
-                        onImageClick,
+                        options,
                         `${blockKey}-tdc-${ri}-${ci}`,
                       )}
                     </td>
@@ -901,7 +1087,7 @@ function renderMarkdownBlocks(
             renderMarkdownBlocks(quoteInner, options, depth + 1, `${blockKey}-q`)
           ) : (
             <p className="pl-md-p">
-              {renderInlineRichNodes(quoteInner, onImageClick, `${blockKey}-qp`)}
+              {renderInlineRichNodes(quoteInner, options, `${blockKey}-qp`)}
             </p>
           )}
         </blockquote>,
@@ -1054,7 +1240,7 @@ function renderMarkdownBlocks(
           <li key={liKey} className="pl-md-li">
             {item.content && (
               <span className="pl-md-li-text">
-                {renderInlineRichNodes(item.content, onImageClick, `${liKey}-txt`)}
+                {renderInlineRichNodes(item.content, options, `${liKey}-txt`)}
               </span>
             )}
             {item.subItems.length > 0 && (
@@ -1072,7 +1258,7 @@ function renderMarkdownBlocks(
               >
                 {item.subItems.map((sub, si) => (
                   <li key={`${liKey}-sub-${si}`} className="pl-md-li">
-                    {renderInlineRichNodes(sub, onImageClick, `${liKey}-st-${si}`)}
+                    {renderInlineRichNodes(sub, options, `${liKey}-st-${si}`)}
                   </li>
                 ))}
               </SubListTag>
@@ -1112,7 +1298,7 @@ function renderMarkdownBlocks(
 
     elements.push(
       <p key={blockKey} className="pl-md-p">
-        {renderInlineRichNodes(paraLines.join('\n'), onImageClick, `${blockKey}-p`)}
+        {renderInlineRichNodes(paraLines.join('\n'), options, `${blockKey}-p`)}
       </p>,
     );
   }
@@ -1135,19 +1321,38 @@ export function renderMarkdownNodes(
   return renderMarkdownBlocks(markdown, options, 0, 'md');
 }
 
-export const InlineRichText: React.FC<InlineRichTextProps> = ({ text, onImageClick }) => {
+export const InlineRichText: React.FC<InlineRichTextProps> = ({
+  text,
+  onImageClick,
+  onPageCiteClick,
+  maxPageCount,
+}) => {
   if (!text) {
     return null;
   }
-  return <>{renderInlineRichNodes(text, onImageClick, 'irt')}</>;
+  return (
+    <>
+      {renderInlineRichNodes(
+        text,
+        { onImageClick, onPageCiteClick, maxPageCount },
+        'irt',
+      )}
+    </>
+  );
 };
 
 export const AcademicMarkdown: React.FC<AcademicMarkdownProps> = ({
   content,
   className,
   onImageClick,
+  onPageCiteClick,
+  maxPageCount,
 }) => {
-  const nodes = renderMarkdownNodes(content, { onImageClick });
+  const nodes = renderMarkdownNodes(content, {
+    onImageClick,
+    onPageCiteClick,
+    maxPageCount,
+  });
   const rootClass = className ? `pl-md-root ${className}` : 'pl-md-root';
   return <div className={rootClass}>{nodes}</div>;
 };

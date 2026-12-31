@@ -1,7 +1,9 @@
 """Unit and FastAPI TestClient tests for PaperLens companion chat."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import copy
 import json
 from pathlib import Path
 
@@ -13,11 +15,24 @@ from fastapi.testclient import TestClient
 from app.api import research as research_api
 from app.config import build_settings
 from app.main import create_app
-from app.research_models import ChatAttachmentInput, ChatAttachmentStored, ChatMessageItem
+from app.research_models import (
+    READER_PROFILE_MAX_CHARS,
+    ChatAttachmentInput,
+    ChatAttachmentStored,
+    ChatMessageItem,
+    LibraryFields,
+)
 from app.schemas import ApiConfig, PaperSummary, SentenceItem
 from app.services import paper_chat
+from app.services.paper_chat_tools import (
+    LIBRARY_READONLY_TOOLS,
+    MAX_TOOL_OUTPUT_CHARS,
+    MAX_TOOL_ROUNDS,
+    LibraryReadOnlyToolExecutor,
+)
 from app.services.reading_assistant import ResearchModelError
 from app.storage import research as research_storage
+from app.storage.db import Database
 
 
 def _make_png_data_url(width: int = 1200, height: int = 900) -> str:
@@ -736,3 +751,1651 @@ def test_compact_endpoint_requires_min_messages_and_updates_watermark(
     _, all_msgs_after, _, watermark_after = record_after
     active_after = paper_chat.select_active_history(all_msgs_after, watermark_after)
     assert [m.id for m in active_after] == [m5.id]
+
+
+# ---------------------------------------------------------------------------
+# 7. LibraryReadOnlyToolExecutor (3 cross-library read-only tools)
+# ---------------------------------------------------------------------------
+
+
+def _seed_paper_for_tools(
+    db: Database,
+    *,
+    paper_id: str,
+    title: str,
+    filename: str,
+    page_texts: dict[int, list[tuple[str, str | None]]],
+    group_name: str = "",
+    tags: list[str] | None = None,
+    reading_status: str = "unread",
+    note_md: str = "",
+) -> None:
+    blocks: list[dict[str, object]] = []
+    sentences: list[dict[str, object]] = []
+    seq_counter = 1
+    for page_num in sorted(page_texts.keys()):
+        for idx, (src_text, tr_text) in enumerate(page_texts[page_num]):
+            blk_id = f"{paper_id}_blk_{page_num}_{idx}"
+            blocks.append(
+                {
+                    "id": blk_id,
+                    "page_num": page_num,
+                    "block_index": idx,
+                    "block_type": "text",
+                    "bbox": [0.1, 0.1, 0.9, 0.2],
+                    "source_text": src_text,
+                }
+            )
+            sentences.append(
+                {
+                    "id": f"{paper_id}_sent_{seq_counter}",
+                    "block_id": blk_id,
+                    "seq_id": f"S{seq_counter:03d}",
+                    "page_num": page_num,
+                    "source_text": src_text,
+                    "translated_text": tr_text,
+                    "translation_source": "api" if tr_text else "none",
+                    "is_revealed": bool(tr_text),
+                }
+            )
+            seq_counter += 1
+
+    db.create_paper(
+        paper_id=paper_id,
+        file_hash=f"hash_{paper_id}",
+        title=title,
+        filename=filename,
+        file_path=f"/tmp/{filename}",
+        page_count=max(page_texts.keys()),
+        blocks=blocks,
+        sentences=sentences,
+    )
+    if group_name or tags or reading_status != "unread":
+        research_storage.update_library(
+            db,
+            paper_id,
+            LibraryFields(
+                group_name=group_name,
+                tags=tags or [],
+                reading_status=reading_status,  # type: ignore[arg-type]
+            ),
+        )
+    if note_md:
+        db.upsert_note(paper_id, note_md)
+
+
+@pytest.fixture()
+def tool_db(tmp_path: Path) -> Database:
+    db = Database(tmp_path / "tools.db", data_dir=tmp_path / "data")
+    db.init_schema()
+
+    _seed_paper_for_tools(
+        db,
+        paper_id="paper_curr",
+        title="Dielectric Metasurface Beam Steering",
+        filename="metasurface_beam.pdf",
+        page_texts={
+            1: [
+                ("Current paper introduces Pancharatnam-Berry phase modulation.", "当前论文介绍 PB 相位调控。"),
+            ],
+            2: [
+                ("Deflection angle reaches 42 degrees at 1550 nm.", None),
+            ],
+        },
+        group_name="Metasurface",
+        tags=["beam", "phase"],
+        reading_status="reading",
+        note_md="当前论文笔记：重点关注相位梯度。",
+    )
+
+    _seed_paper_for_tools(
+        db,
+        paper_id="paper_other",
+        title="Plasmonic Biosensor Cavity Review",
+        filename="plasmonic_cavity.pdf",
+        page_texts={
+            1: [("Plasmonic cavity achieves ultrahigh Q-factor in biosensing.", "等离激元微腔在生物传感中实现超高 Q 因子。")],
+            2: [("Sensitivity reaches 450 nm/RIU for analyte detection.", None)],
+            3: [("Gold nanodisk array fabrication uses electron-beam lithography.", None)],
+            4: [("Thermal drift compensation suppresses baseline noise.", None)],
+            5: [("Comparison with dielectric waveguide resonators shows 3x confinement.", None)],
+            6: [("Long-term stability was verified over 72 hours.", None)],
+            7: [("Conclusion summarizes plasmonic sensor integration.", None)],
+        },
+        group_name="Plasmonics",
+        tags=["sensor", "Q-factor"],
+        reading_status="read",
+        note_md="个人笔记：这篇综述的 450 nm/RIU 灵敏度可以作为对比基准。",
+    )
+
+    long_page_sentences = [
+        (
+            f"FDTD mesh convergence benchmark segment {i:02d} verifies dispersive boundary stability "
+            + ("with sub-nanometer Yee cell refinement " * 4),
+            None,
+        )
+        for i in range(1, 45)
+    ]
+    _seed_paper_for_tools(
+        db,
+        paper_id="paper_long",
+        title="Ultra-Dense FDTD Dispersion Benchmark",
+        filename="fdtd_benchmark.pdf",
+        page_texts={
+            1: long_page_sentences,
+            2: [("Benchmark appendix notes Courant factor 0.5.", None)],
+        },
+        group_name="Simulation",
+        tags=["FDTD"],
+    )
+    return db
+
+
+def test_tool_list_library_papers_all_and_keyword_filters(tool_db: Database):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+
+    res_all = executor.execute("list_library_papers", "{}")
+    assert res_all.status == "done"
+    assert "共匹配 3 篇" in res_all.output
+    assert "[当前论文] 《Dielectric Metasurface Beam Steering》" in res_all.output
+    assert "paper_id: paper_curr" in res_all.output
+    assert "paper_id: paper_other" in res_all.output
+    assert "paper_id: paper_long" in res_all.output
+
+    res_hit = executor.execute(
+        "list_library_papers", json.dumps({"query": "Plasmonic sensor"})
+    )
+    assert res_hit.status == "done"
+    assert "共匹配 1 篇" in res_hit.output
+    assert "paper_other" in res_hit.output
+    assert "paper_curr" not in res_hit.output
+    assert "paper_long" not in res_hit.output
+
+    res_miss = executor.execute(
+        "list_library_papers", json.dumps({"query": "quantum_teleportation_xyz"})
+    )
+    assert res_miss.status == "done"
+    assert "未找到与「quantum_teleportation_xyz」匹配的论文" in res_miss.output
+
+
+def test_tool_search_library_hits_body_title_note_empty_and_miss(tool_db: Database):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+
+    res_body = executor.execute("search_library", json.dumps({"query": "450 nm/RIU"}))
+    assert res_body.status == "done"
+    assert "paper_other" in res_body.output
+    assert "原文" in res_body.output
+    assert "P.2" in res_body.output
+
+    res_title = executor.execute(
+        "search_library", json.dumps({"query": "Metasurface", "scope": "papers"})
+    )
+    assert res_title.status == "done"
+    assert "paper_curr" in res_title.output
+    assert "[当前论文]" in res_title.output
+    assert "标题" in res_title.output
+
+    res_note = executor.execute(
+        "search_library", json.dumps({"query": "对比基准", "scope": "notes"})
+    )
+    assert res_note.status == "done"
+    assert "paper_other" in res_note.output
+    assert "笔记" in res_note.output
+    assert "450 nm/RIU" in res_note.output
+
+    res_empty = executor.execute("search_library", json.dumps({"query": "   "}))
+    assert res_empty.status == "error"
+    assert "不能为空" in res_empty.output
+
+    res_miss = executor.execute(
+        "search_library", json.dumps({"query": "nonexistent_keyword_999"})
+    )
+    assert res_miss.status == "done"
+    assert "未找到匹配片段" in res_miss.output
+
+
+def test_tool_read_paper_pages_range_clamp_title_fallback_error_and_truncation(
+    tool_db: Database,
+):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+
+    # Read specific page range of another paper
+    res_range = executor.execute(
+        "read_paper_pages",
+        json.dumps({"paper_id": "paper_other", "start_page": 2, "end_page": 3}),
+    )
+    assert res_range.status == "done"
+    assert "=== Page 2 ===" in res_range.output
+    assert "=== Page 3 ===" in res_range.output
+    assert "450 nm/RIU" in res_range.output
+    assert "electron-beam lithography" in res_range.output
+    assert "=== Page 1 ===" not in res_range.output
+    assert "=== Page 4 ===" not in res_range.output
+
+    # Exceeding 4 pages clamps to 4 pages with explicit notice
+    res_clamped = executor.execute(
+        "read_paper_pages",
+        json.dumps({"paper_id": "paper_other", "start_page": 1, "end_page": 6}),
+    )
+    assert res_clamped.status == "done"
+    assert "单次最多读取 4 页，已自动截取 P.1–P.4" in res_clamped.output
+    assert "=== Page 4 ===" in res_clamped.output
+    assert "=== Page 5 ===" not in res_clamped.output
+
+    # Unique title substring fallback resolves safely
+    res_title = executor.execute(
+        "read_paper_pages",
+        json.dumps({"paper_id": "Biosensor Cavity", "start_page": 1}),
+    )
+    assert res_title.status == "done"
+    assert "paper_id: paper_other" in res_title.output
+    assert "ultrahigh Q-factor" in res_title.output
+
+    # Missing paper ID returns error
+    res_missing = executor.execute(
+        "read_paper_pages",
+        json.dumps({"paper_id": "missing_paper_xyz", "start_page": 1}),
+    )
+    assert res_missing.status == "error"
+    assert "未找到" in res_missing.output
+
+    # Overlong page (>6000 chars) triggers truncation
+    res_trunc = executor.execute(
+        "read_paper_pages",
+        json.dumps({"paper_id": "paper_long", "start_page": 1}),
+    )
+    assert res_trunc.status == "done"
+    assert len(res_trunc.output) <= MAX_TOOL_OUTPUT_CHARS
+    assert "已截断" in res_trunc.output
+
+
+# ---------------------------------------------------------------------------
+# 8. stream_paper_chat_reply ReAct loop & graceful fallbacks
+# ---------------------------------------------------------------------------
+
+
+def _collect_stream_events(**kwargs) -> list[dict[str, object]]:
+    async def _runner() -> list[dict[str, object]]:
+        items: list[dict[str, object]] = []
+        async for ev in paper_chat.stream_paper_chat_reply(**kwargs):
+            items.append(ev)
+        return items
+
+    return asyncio.run(_runner())
+
+
+def test_stream_paper_chat_reply_react_loop_executes_tool_and_injects_history(
+    tool_db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+    config = ApiConfig(
+        base_url="https://api.example.invalid/v1",
+        api_key="sk-test",
+        model="qwen-plus",
+    )
+    recorded_calls: list[dict[str, object]] = []
+
+    async def fake_stream_once(
+        cfg, messages, *, max_tokens=2400, tools=None, thinking_effort="medium"
+    ):
+        recorded_calls.append(
+            {"messages": copy.deepcopy(messages), "tools": tools}
+        )
+        if len(recorded_calls) == 1:
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": "call_search_1",
+                        "type": "function",
+                        "function": {
+                            "name": "search_library",
+                            "arguments": '{"query": "450 nm/RIU"}',
+                        },
+                    }
+                ],
+            }
+            return
+        yield {"type": "delta", "delta": "对比显示灵敏度为 450 nm/RIU。"}
+
+    monkeypatch.setattr(paper_chat, "_stream_once", fake_stream_once)
+
+    events = _collect_stream_events(
+        config=config,
+        paper_context="论文标题：Dielectric Metasurface Beam Steering\n【论文全文】\n[P.1 · S001] PB phase.",
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="文库里哪篇论文提到了 450 nm/RIU？",
+        current_attachments=[],
+        current_images=[],
+        tool_executor=executor,
+    )
+
+    assert len(recorded_calls) == 2
+    assert recorded_calls[0]["tools"] == LIBRARY_READONLY_TOOLS
+    assert recorded_calls[1]["tools"] == LIBRARY_READONLY_TOOLS
+
+    assert [ev["type"] for ev in events] == ["tool_status", "tool_status", "delta"]
+    assert events[0]["status"] == "running"
+    assert events[0]["tool"] == "search_library"
+    assert events[0]["round"] == 1
+    assert events[1]["status"] == "done"
+    assert events[1]["tool"] == "search_library"
+    assert events[1]["round"] == 1
+    assert events[2] == {"type": "delta", "delta": "对比显示灵敏度为 450 nm/RIU。"}
+
+    round2_msgs = recorded_calls[1]["messages"]
+    assert isinstance(round2_msgs, list)
+    assistant_msgs = [m for m in round2_msgs if m.get("role") == "assistant"]
+    tool_msgs = [m for m in round2_msgs if m.get("role") == "tool"]
+    assert len(assistant_msgs) == 1
+    assert assistant_msgs[0]["tool_calls"][0]["id"] == "call_search_1"
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0]["tool_call_id"] == "call_search_1"
+    assert tool_msgs[0]["name"] == "search_library"
+    assert "450 nm/RIU" in tool_msgs[0]["content"]
+
+
+def test_stream_paper_chat_reply_enforces_max_tool_rounds_convergence(
+    tool_db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+    config = ApiConfig(
+        base_url="https://api.example.invalid/v1",
+        api_key="sk-test",
+        model="qwen-plus",
+    )
+    recorded_calls: list[dict[str, object]] = []
+
+    async def fake_stream_once(
+        cfg, messages, *, max_tokens=2400, tools=None, thinking_effort="medium"
+    ):
+        call_idx = len(recorded_calls) + 1
+        recorded_calls.append(
+            {"messages": copy.deepcopy(messages), "tools": tools}
+        )
+        if call_idx <= MAX_TOOL_ROUNDS:
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": f"call_loop_{call_idx}",
+                        "type": "function",
+                        "function": {
+                            "name": "list_library_papers",
+                            "arguments": "{}",
+                        },
+                    }
+                ],
+            }
+            return
+        yield {"type": "delta", "delta": "已达到工具上限，这是收敛后的最终总结。"}
+
+    monkeypatch.setattr(paper_chat, "_stream_once", fake_stream_once)
+
+    events = _collect_stream_events(
+        config=config,
+        paper_context="论文标题：Demo\n【论文全文】\n[P.1 · S001] Body.",
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="请持续检索并总结",
+        current_attachments=[],
+        current_images=[],
+        tool_executor=executor,
+    )
+
+    assert len(recorded_calls) == MAX_TOOL_ROUNDS + 1
+    for i in range(MAX_TOOL_ROUNDS):
+        assert recorded_calls[i]["tools"] == LIBRARY_READONLY_TOOLS
+    final_call = recorded_calls[-1]
+    assert final_call["tools"] is None
+    final_msgs = final_call["messages"]
+    assert isinstance(final_msgs, list)
+    assert final_msgs[-1]["role"] == "system"
+    assert f"{MAX_TOOL_ROUNDS} 轮" in final_msgs[-1]["content"]
+    assert "停止继续检索" in final_msgs[-1]["content"]
+
+    tool_events = [ev for ev in events if ev["type"] == "tool_status"]
+    delta_events = [ev for ev in events if ev["type"] == "delta"]
+    assert len(tool_events) == MAX_TOOL_ROUNDS * 2
+    assert [ev["round"] for ev in tool_events] == [1, 1, 2, 2, 3, 3, 4, 4]
+    assert delta_events == [
+        {"type": "delta", "delta": "已达到工具上限，这是收敛后的最终总结。"}
+    ]
+
+
+def test_stream_paper_chat_reply_downgrades_tools_on_http_400(
+    tool_db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+    config = ApiConfig(
+        base_url="https://api.example.invalid/v1",
+        api_key="sk-test",
+        model="legacy-text-model",
+    )
+    recorded_calls: list[dict[str, object]] = []
+
+    async def fake_stream_once(
+        cfg, messages, *, max_tokens=2400, tools=None, thinking_effort="medium"
+    ):
+        recorded_calls.append(
+            {"messages": copy.deepcopy(messages), "tools": tools}
+        )
+        if len(recorded_calls) == 1:
+            raise paper_chat._UpstreamHttpError(400, "tools not supported")
+        yield {"type": "delta", "delta": "已切换纯对话模式并回答完成。"}
+
+    monkeypatch.setattr(paper_chat, "_stream_once", fake_stream_once)
+
+    events = _collect_stream_events(
+        config=config,
+        paper_context="论文标题：Demo\n【论文全文】\n[P.1 · S001] Body.",
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="解释第一页公式",
+        current_attachments=[],
+        current_images=[],
+        tool_executor=executor,
+    )
+
+    assert len(recorded_calls) == 2
+    assert recorded_calls[0]["tools"] == LIBRARY_READONLY_TOOLS
+    assert recorded_calls[1]["tools"] is None
+    assert "list_library_papers" not in recorded_calls[1]["messages"][0]["content"]
+
+    assert len(events) == 2
+    assert events[0]["type"] == "notice"
+    assert "不支持跨库工具调用" in str(events[0]["message"])
+    assert events[1] == {"type": "delta", "delta": "已切换纯对话模式并回答完成。"}
+
+
+def test_stream_paper_chat_reply_double_downgrade_tools_and_images_on_http_400(
+    tool_db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+    config = ApiConfig(
+        base_url="https://api.example.invalid/v1",
+        api_key="sk-test",
+        model="strict-plain-model",
+    )
+    recorded_calls: list[dict[str, object]] = []
+
+    async def fake_stream_once(
+        cfg, messages, *, max_tokens=2400, tools=None, thinking_effort="medium"
+    ):
+        recorded_calls.append(
+            {"messages": copy.deepcopy(messages), "tools": tools}
+        )
+        if len(recorded_calls) == 1:
+            raise paper_chat._UpstreamHttpError(400, "tools not supported")
+        if len(recorded_calls) == 2:
+            raise paper_chat._UpstreamHttpError(400, "image_url not supported")
+        yield {"type": "delta", "delta": "纯文本无工具降级回答成功。"}
+
+    monkeypatch.setattr(paper_chat, "_stream_once", fake_stream_once)
+
+    events = _collect_stream_events(
+        config=config,
+        paper_context="论文标题：Demo\n【论文全文】\n[P.1 · S001] Body.",
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="解释圈选图片里的表达式",
+        current_attachments=[ChatAttachmentInput(page_num=1, quote_text="E = h nu")],
+        current_images=[_make_png_data_url(64, 64)],
+        tool_executor=executor,
+    )
+
+    assert len(recorded_calls) == 3
+    # Attempt 1: tools + images
+    assert recorded_calls[0]["tools"] == LIBRARY_READONLY_TOOLS
+    assert isinstance(recorded_calls[0]["messages"][-1]["content"], list)
+    # Attempt 2: no tools + images
+    assert recorded_calls[1]["tools"] is None
+    assert isinstance(recorded_calls[1]["messages"][-1]["content"], list)
+    # Attempt 3: no tools + text only
+    assert recorded_calls[2]["tools"] is None
+    assert isinstance(recorded_calls[2]["messages"][-1]["content"], str)
+    assert "E = h nu" in recorded_calls[2]["messages"][-1]["content"]
+
+    assert [ev["type"] for ev in events] == ["notice", "notice", "delta"]
+    assert "跨库工具" in str(events[0]["message"])
+    assert "图片输入" in str(events[1]["message"])
+    assert events[2] == {"type": "delta", "delta": "纯文本无工具降级回答成功。"}
+
+
+# ---------------------------------------------------------------------------
+# 9. End-to-end SSE with tool_status & clean persistence
+# ---------------------------------------------------------------------------
+
+
+def test_stream_message_emits_tool_status_and_persists_clean_assistant_text(
+    chat_workspace, monkeypatch: pytest.MonkeyPatch
+):
+    client, db, paper_id, _ = chat_workspace
+    session_id = (
+        client.post(f"/api/papers/{paper_id}/chat/sessions", json={})
+        .raise_for_status()
+        .json()["id"]
+    )
+
+    async def fake_stream_reply(**kwargs):
+        assert isinstance(kwargs.get("tool_executor"), LibraryReadOnlyToolExecutor)
+        yield {
+            "type": "tool_status",
+            "tool": "search_library",
+            "label": "正在跨库检索「dispersion」…",
+            "status": "running",
+            "round": 1,
+        }
+        yield {
+            "type": "tool_status",
+            "tool": "search_library",
+            "label": "跨库检索「dispersion」命中 1 篇共 1 处",
+            "status": "done",
+            "round": 1,
+        }
+        yield {"type": "delta", "delta": "结合文库检索，"}
+        yield {"type": "delta", "delta": "色散结论见 [P.1]。"}
+
+    monkeypatch.setattr(research_api, "stream_paper_chat_reply", fake_stream_reply)
+
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat/sessions/{session_id}/messages/stream",
+        json={
+            "use_server_default": False,
+            "base_url": "https://api.invalid/v1",
+            "api_key": "test-key",
+            "model": "qwen-plus",
+            "content": "对比文库中关于 dispersion 的论述",
+            "current_page": 1,
+        },
+    )
+
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.text)
+    assert [ev["type"] for ev in events] == [
+        "meta",
+        "tool_status",
+        "tool_status",
+        "delta",
+        "delta",
+        "done",
+    ]
+    assert events[1] == {
+        "type": "tool_status",
+        "tool": "search_library",
+        "label": "正在跨库检索「dispersion」…",
+        "status": "running",
+        "round": 1,
+    }
+    assert events[2] == {
+        "type": "tool_status",
+        "tool": "search_library",
+        "label": "跨库检索「dispersion」命中 1 篇共 1 处",
+        "status": "done",
+        "round": 1,
+    }
+
+    expected_clean_text = "结合文库检索，色散结论见 [P.1]。"
+    assert events[-1]["assistant_message"]["content"] == expected_clean_text
+
+    record = research_storage.get_chat_session_record(db, paper_id, session_id)
+    assert record is not None
+    _, stored_messages, _, _ = record
+    assert [m.role for m in stored_messages] == ["user", "assistant"]
+    assert stored_messages[1].content == expected_clean_text
+    assert "正在跨库检索" not in stored_messages[1].content
+    assert "search_library" not in stored_messages[1].content
+
+
+# ---------------------------------------------------------------------------
+# 10. Tool call delta merging helpers
+# ---------------------------------------------------------------------------
+
+
+def test_merge_and_finalize_tool_call_deltas_concatenates_split_arguments():
+    acc: dict[int, dict[str, object]] = {}
+
+    chunk_list = [
+        [
+            {
+                "index": 1,
+                "id": "call_b",
+                "type": "function",
+                "function": {"name": "list_library_papers", "arguments": '{"qu'},
+            },
+            {
+                "index": 0,
+                "id": "call_a",
+                "type": "function",
+                "function": {"name": "search_library", "arguments": '{"query": '},
+            },
+        ],
+        [
+            {
+                "index": 0,
+                "function": {"name": "search_library", "arguments": '"metasurface", '},
+            },
+            {
+                "index": 1,
+                "function": {"arguments": 'ery": "lens"}'},
+            },
+        ],
+        [
+            {
+                "index": 0,
+                "function": {"arguments": '"scope": "all"}'},
+            },
+        ],
+    ]
+
+    for raw_calls in chunk_list:
+        paper_chat._merge_tool_call_deltas(acc, raw_calls)
+
+    finalized = paper_chat._finalize_tool_calls(acc)
+    assert len(finalized) == 2
+
+    assert finalized[0]["id"] == "call_a"
+    assert finalized[0]["type"] == "function"
+    assert finalized[0]["function"]["name"] == "search_library"
+    assert json.loads(finalized[0]["function"]["arguments"]) == {
+        "query": "metasurface",
+        "scope": "all",
+    }
+
+    assert finalized[1]["id"] == "call_b"
+    assert finalized[1]["type"] == "function"
+    assert finalized[1]["function"]["name"] == "list_library_papers"
+    assert json.loads(finalized[1]["function"]["arguments"]) == {"query": "lens"}
+
+
+# ---------------------------------------------------------------------------
+# 11. Tool 4: read_paper_notes (strictly read-only & sanitizes comments/images)
+# ---------------------------------------------------------------------------
+
+
+def test_tool_read_paper_notes_sanitizes_and_never_writes_empty_note(tool_db: Database):
+    from app.research_models import HighlightCreate
+
+    # Seed note with HTML comment and both markdown and bare base64 images
+    b64_img = _make_png_data_url(32, 32)
+    raw_note = (
+        "<!-- paperlens:meta hidden -->\n"
+        "关键结论：PB 相位调控效率较高。\n\n"
+        f"![公式截图]({b64_img})\n\n"
+        f"补充原图：{b64_img}\n"
+    )
+    tool_db.upsert_note("paper_curr", raw_note)
+    research_storage.create_highlight(
+        tool_db,
+        "paper_curr",
+        HighlightCreate(
+            page_num=1,
+            color="yellow",
+            rects=[(0.1, 0.1, 0.5, 0.2)],
+            quote_text="Pancharatnam-Berry phase modulation.",
+            note_text="核心机制",
+        ),
+    )
+
+    # Ensure paper_long has ZERO rows in notes table before reading (create_paper may seed one)
+    with tool_db.connect() as conn:
+        conn.execute("DELETE FROM notes WHERE paper_id = ?", ("paper_long",))
+        before_count = conn.execute(
+            "SELECT COUNT(*) FROM notes WHERE paper_id = ?", ("paper_long",)
+        ).fetchone()[0]
+    assert before_count == 0
+
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+
+    assert (
+        executor.running_label("read_paper_notes", {"paper_id": "current"})
+        == "正在查阅当前论文的个人笔记与高亮…"
+    )
+    res_curr = executor.execute("read_paper_notes", json.dumps({"paper_id": "current"}))
+    assert res_curr.status == "done"
+    assert res_curr.done_label == "已读取个人笔记与 1 条高亮"
+    assert "关键结论：PB 相位调控效率较高。" in res_curr.output
+    assert "paperlens:meta" not in res_curr.output
+    assert "data:image/" not in res_curr.output
+    assert res_curr.output.count("[附带截图]") == 2
+    assert "Pancharatnam-Berry phase modulation." in res_curr.output
+    assert "核心机制" in res_curr.output
+
+    # include_highlights=False omits highlight section
+    res_no_hl = executor.execute(
+        "read_paper_notes",
+        json.dumps({"paper_id": "current", "include_highlights": False}),
+    )
+    assert res_no_hl.status == "done"
+    assert res_no_hl.done_label == "已读取个人笔记"
+    assert "高亮摘录与批注" not in res_no_hl.output
+
+    # Reading empty paper MUST NOT insert into notes table
+    res_empty = executor.execute(
+        "read_paper_notes", json.dumps({"paper_id": "paper_long"})
+    )
+    assert res_empty.status == "done"
+    assert res_empty.done_label == "该论文暂无个人笔记与高亮"
+    with tool_db.connect() as conn:
+        after_count = conn.execute(
+            "SELECT COUNT(*) FROM notes WHERE paper_id = ?", ("paper_long",)
+        ).fetchone()[0]
+    assert after_count == 0
+
+
+# ---------------------------------------------------------------------------
+# 12. Tool 5: search_academic_web & academic_search.py safety guardrails
+# ---------------------------------------------------------------------------
+
+
+_SAMPLE_ARXIV_ATOM = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/2401.12345v1</id>
+    <published>2024-01-22T18:00:00Z</published>
+    <title>Metalens Dispersion Engineering\n  for Broadband Imaging</title>
+    <summary>We present an achromatic metalens using coupled resonators.</summary>
+    <author><name>Alice Zhang</name></author>
+    <author><name>Bob Li</name></author>
+    <link rel="alternate" type="text/html" href="http://arxiv.org/abs/2401.12345v1"/>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2402.54321v2</id>
+    <published>2024-02-10T10:00:00Z</published>
+    <title>Inverse Design of Dielectric Metasurfaces</title>
+    <summary>Gradient-based topology optimization accelerates nanophotonic design.</summary>
+    <author><name>Carol Wang</name></author>
+  </entry>
+</feed>
+"""
+
+
+def test_academic_search_openalex_abstract_doi_and_auto_dedupe():
+    from app.services import academic_search
+
+    abstract = academic_search.reconstruct_openalex_abstract(
+        {"High": [0], "efficiency": [1], "metasurface": [2, 5], "lens": [3], "for": [4]}
+    )
+    assert abstract == "High efficiency metasurface lens for metasurface"
+    assert academic_search.reconstruct_openalex_abstract(None) == ""
+
+    requested_urls: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_urls.append((str(request.url), dict(request.url.params)))
+        if request.url.host == "api.openalex.org":
+            if "filter" in request.url.params:
+                return httpx.Response(
+                    200,
+                    json={
+                        "results": [
+                            {
+                                "display_name": "Broadband Metalens DOI Paper",
+                                "publication_year": 2023,
+                                "cited_by_count": 42,
+                                "doi": "https://doi.org/10.1038/s41566-023-00001-x",
+                                "authorships": [{"author": {"display_name": "Jane Doe"}}],
+                                "primary_location": {"source": {"display_name": "Nature Photonics"}},
+                                "abstract_inverted_index": {"Achromatic": [0], "focusing": [1], "achieved.": [2]},
+                            }
+                        ]
+                    },
+                )
+            # Keyword search returns only 2 items, one duplicating the first arXiv title
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "display_name": "Metalens Dispersion Engineering for Broadband Imaging",
+                            "publication_year": 2024,
+                            "cited_by_count": 10,
+                            "doi": "https://doi.org/10.1109/example.1",
+                            "authorships": [{"author": {"display_name": "Alice Zhang"}}],
+                            "primary_location": {"source": {"display_name": "Optica"}},
+                            "abstract_inverted_index": {"OpenAlex": [0], "abstract.": [1]},
+                        },
+                        {
+                            "display_name": "Plasmonic Lattice Resonance Review",
+                            "publication_year": 2022,
+                            "cited_by_count": 88,
+                            "doi": "https://doi.org/10.1021/example.2",
+                            "authorships": [{"author": {"display_name": "Dan Wu"}}],
+                            "primary_location": {"source": {"display_name": "ACS Nano"}},
+                            "abstract_inverted_index": {"Review": [0], "paper.": [1]},
+                        },
+                    ]
+                },
+            )
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, text=_SAMPLE_ARXIV_ATOM)
+        return httpx.Response(404)
+
+    async def _run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+            res_doi = await academic_search.search_academic_literature(
+                "https://doi.org/10.1038/s41566-023-00001-x",
+                source="openalex",
+                client=client,
+            )
+            res_auto_arxiv = await academic_search.search_academic_literature(
+                "arXiv:2401.12345",
+                source="auto",
+                client=client,
+            )
+            res_auto_merge = await academic_search.search_academic_literature(
+                "broadband metalens",
+                source="auto",
+                limit=5,
+                client=client,
+            )
+        return res_doi, res_auto_arxiv, res_auto_merge
+
+    res_doi, res_auto_arxiv, res_auto_merge = asyncio.run(_run())
+
+    # DOI exact lookup uses filter=doi:https://doi.org/...
+    assert requested_urls[0][1]["filter"] == "doi:https://doi.org/10.1038/s41566-023-00001-x"
+    assert len(res_doi.papers) == 1
+    assert res_doi.papers[0].abstract == "Achromatic focusing achieved."
+    assert res_doi.papers[0].cited_by_count == 42
+    assert res_doi.papers[0].venue == "Nature Photonics"
+
+    # auto mode with arXiv ID goes straight to arXiv with id_list
+    assert res_auto_arxiv.sources_used == ["arXiv"]
+    assert requested_urls[1][1]["id_list"] == "2401.12345"
+    assert res_auto_arxiv.papers[0].arxiv_id == "2401.12345v1"
+    assert res_auto_arxiv.papers[0].year == 2024
+    assert res_auto_arxiv.papers[0].authors == ["Alice Zhang", "Bob Li"]
+    assert res_auto_arxiv.papers[0].link == "https://arxiv.org/abs/2401.12345v1"
+
+    # auto mode with <3 OpenAlex results supplements from arXiv and deduplicates normalized title
+    assert res_auto_merge.sources_used == ["OpenAlex", "arXiv"]
+    titles = [p.title for p in res_auto_merge.papers]
+    assert titles == [
+        "Metalens Dispersion Engineering for Broadband Imaging",
+        "Plasmonic Lattice Resonance Review",
+        "Inverse Design of Dielectric Metasurfaces",
+    ]
+
+
+def test_academic_search_timeout_and_ssrf_redirect_protection():
+    from app.services import academic_search
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    def ssrf_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://evil.example.invalid/secret"})
+
+    def http_downgrade_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(301, headers={"Location": "http://export.arxiv.org/api/query"})
+
+    async def _run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(timeout_handler), follow_redirects=False
+        ) as c1:
+            r_timeout = await academic_search.search_academic_literature(
+                "metasurface", source="openalex", client=c1
+            )
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(ssrf_handler), follow_redirects=False
+        ) as c2:
+            r_ssrf = await academic_search.search_academic_literature(
+                "metasurface", source="openalex", client=c2
+            )
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(http_downgrade_handler), follow_redirects=False
+        ) as c3:
+            r_downgrade = await academic_search.search_academic_literature(
+                "metasurface", source="arxiv", client=c3
+            )
+        return r_timeout, r_ssrf, r_downgrade
+
+    r_timeout, r_ssrf, r_downgrade = asyncio.run(_run())
+
+    assert not r_timeout.papers
+    assert any("超时" in e for e in r_timeout.errors)
+    assert "超时" in academic_search.format_academic_results(r_timeout)
+
+    assert not r_ssrf.papers
+    assert any("非白名单" in e for e in r_ssrf.errors)
+
+    assert not r_downgrade.papers
+    assert any("非白名单或非 HTTPS" in e for e in r_downgrade.errors)
+
+
+def test_tool_execute_async_runs_academic_search(
+    tool_db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    from app.services import academic_search
+
+    async def fake_search(query, *, source="auto", limit=5, client=None):
+        return academic_search.AcademicSearchResult(
+            query=query,
+            source_mode=source,
+            sources_used=["OpenAlex"],
+            papers=[
+                academic_search.AcademicPaper(
+                    title="Mocked Optical Paper",
+                    authors=["Alice"],
+                    year=2025,
+                    venue="Optica",
+                    abstract="A" * 500,
+                    link="https://doi.org/10.1364/mock",
+                    source="openalex",
+                    cited_by_count=7,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(
+        "app.services.paper_chat_tools.search_academic_literature", fake_search
+    )
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+    sync_res = executor.execute("search_academic_web", json.dumps({"query": "optical"}))
+    assert sync_res.status == "error"
+
+    async_res = asyncio.run(
+        executor.execute_async("search_academic_web", json.dumps({"query": "optical"}))
+    )
+    assert async_res.status == "done"
+    assert async_res.done_label == "已检索到 1 篇外部学术文献"
+    assert "Mocked Optical Paper" in async_res.output
+    assert "https://doi.org/10.1364/mock" in async_res.output
+
+
+# ---------------------------------------------------------------------------
+# 13. Thinking effort mapping, 400 strip-and-retry, reasoning_content SSE
+# ---------------------------------------------------------------------------
+
+
+def test_apply_thinking_params_vendor_mapping():
+    dash_url = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+
+    expected_dash = {
+        "off": {"enable_thinking": False},
+        "low": {"enable_thinking": True, "thinking_budget": 2048},
+        "medium": {"enable_thinking": True, "thinking_budget": 6144},
+        "high": {"enable_thinking": True, "thinking_budget": 16384},
+    }
+    for effort, expected in expected_dash.items():
+        p: dict[str, object] = {}
+        paper_chat._apply_thinking_params(p, dash_url, "qwen3.5-plus", effort)  # type: ignore[arg-type]
+        assert p == expected
+
+    # DeepSeek
+    p_ds_off: dict[str, object] = {}
+    paper_chat._apply_thinking_params(p_ds_off, "https://api.deepseek.com/v1/chat/completions", "deepseek-reasoner", "off")
+    assert p_ds_off == {}
+
+    p_ds_med: dict[str, object] = {}
+    paper_chat._apply_thinking_params(p_ds_med, "https://api.deepseek.com/v1/chat/completions", "deepseek-chat", "medium")
+    assert p_ds_med == {"thinking": {"type": "enabled"}}
+
+    # Reasoning models (o1/o3/o4/gpt-5/gemini-2.5/gemini-3)
+    for model_name in ("o3-mini", "o4-mini", "gpt-5", "gemini-2.5-pro", "gemini-3-flash"):
+        p_off: dict[str, object] = {}
+        paper_chat._apply_thinking_params(p_off, "https://api.example.invalid/v1/chat/completions", model_name, "off")
+        assert p_off == {}
+        p_high: dict[str, object] = {}
+        paper_chat._apply_thinking_params(p_high, "https://api.example.invalid/v1/chat/completions", model_name, "high")
+        assert p_high == {"reasoning_effort": "high"}
+
+
+def test_stream_once_strips_all_thinking_params_on_400_and_emits_reasoning_content(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    captured_payloads: list[dict[str, object]] = []
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            captured_payloads.append(copy.deepcopy(json))
+            attempt_idx = len(captured_payloads)
+
+            class FakeStreamResp:
+                def __init__(self):
+                    self.status_code = 400 if attempt_idx == 1 else 200
+                    self.headers = {"content-type": "text/event-stream"}
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aread(self):
+                    return b'{"error": "thinking params unsupported"}'
+
+                async def aiter_lines(self):
+                    lines = [
+                        'data: {"choices":[{"delta":{"reasoning_content":"先推导边界条件"}}]}',
+                        'data: {"choices":[{"delta":{"reasoning":"再验证量纲"}}]}',
+                        'data: {"choices":[{"delta":{"content":"最终答案如下。"}}]}',
+                        "data: [DONE]",
+                    ]
+                    for line in lines:
+                        yield line
+
+            return FakeStreamResp()
+
+    monkeypatch.setattr(paper_chat.httpx, "AsyncClient", FakeAsyncClient)
+
+    cfg = ApiConfig(
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key="sk-test",
+        model="qwen3.5-plus",
+    )
+
+    async def _run():
+        items = []
+        async for ev in paper_chat._stream_once(
+            cfg,
+            [{"role": "user", "content": "推导"}],
+            thinking_effort="high",
+        ):
+            items.append(ev)
+        return items
+
+    events = asyncio.run(_run())
+    assert len(captured_payloads) == 2
+    assert captured_payloads[0]["enable_thinking"] is True
+    assert captured_payloads[0]["thinking_budget"] == 16384
+    assert "enable_thinking" not in captured_payloads[1]
+    assert "thinking_budget" not in captured_payloads[1]
+    assert events == [
+        {"type": "thinking", "delta": "先推导边界条件"},
+        {"type": "thinking", "delta": "再验证量纲"},
+        {"type": "delta", "delta": "最终答案如下。"},
+    ]
+
+
+def test_stream_message_forwards_thinking_sse_without_persisting_it(
+    chat_workspace, monkeypatch: pytest.MonkeyPatch
+):
+    client, db, paper_id, _ = chat_workspace
+    session_id = (
+        client.post(f"/api/papers/{paper_id}/chat/sessions", json={})
+        .raise_for_status()
+        .json()["id"]
+    )
+    captured: dict[str, object] = {}
+
+    async def fake_stream_reply(**kwargs):
+        captured.update(kwargs)
+        yield {"type": "thinking", "delta": "正在检查 P.1 耦合定义…"}
+        yield {"type": "delta", "delta": "结论见 [P.1]。"}
+
+    monkeypatch.setattr(research_api, "stream_paper_chat_reply", fake_stream_reply)
+
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat/sessions/{session_id}/messages/stream",
+        json={
+            "use_server_default": False,
+            "base_url": "https://api.invalid/v1",
+            "api_key": "test-key",
+            "model": "qwen3.5-plus",
+            "content": "分析耦合定义",
+            "current_page": 1,
+            "thinking_effort": "high",
+        },
+    )
+
+    assert resp.status_code == 200
+    assert captured["thinking_effort"] == "high"
+    assert captured["current_page"] == 1
+    events = _parse_sse_events(resp.text)
+    assert [ev["type"] for ev in events] == ["meta", "thinking", "delta", "done"]
+    assert events[1] == {"type": "thinking", "delta": "正在检查 P.1 耦合定义…"}
+    assert events[3]["assistant_message"]["content"] == "结论见 [P.1]。"
+
+    record = research_storage.get_chat_session_record(db, paper_id, session_id)
+    assert record is not None
+    _, stored_messages, _, _ = record
+    assert stored_messages[1].content == "结论见 [P.1]。"
+    assert "正在检查 P.1 耦合定义" not in stored_messages[1].content
+
+
+def test_build_chat_messages_upgraded_prompt_and_cache_safe_env_context():
+    history = [
+        _make_msg("m1", "user", "第 1 页摘要讲什么？"),
+        _make_msg("m2", "assistant", "总结见 [P.1]。"),
+    ]
+    msgs_p3 = paper_chat.build_chat_messages(
+        paper_context="论文标题：Demo\n总页数：12 页\n【论文全文】\n[P.1 · S001] Body",
+        compacted_summary="",
+        history_messages=history,
+        compacted_until_msg_id=None,
+        user_content="这一页的公式怎么来的？",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=3,
+        current_year_month="2026-12",
+    )
+    msgs_p6 = paper_chat.build_chat_messages(
+        paper_context="论文标题：Demo\n总页数：12 页\n【论文全文】\n[P.1 · S001] Body",
+        compacted_summary="",
+        history_messages=history,
+        compacted_until_msg_id=None,
+        user_content="这一页的实验参数合理吗？",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=6,
+        current_year_month="2026-12",
+    )
+
+    sys_prompt = msgs_p3[0]["content"]
+    # Static system prefix stays byte-identical across page turns for prompt caching
+    assert sys_prompt == msgs_p6[0]["content"]
+    assert "当前时间：2026-12" in sys_prompt
+    assert "【当前阅读位置：" not in sys_prompt
+    assert "严格区分「论文原文表述」与「你的补充推导/背景解释」" in sys_prompt
+    assert "推导公式时先明确关键变量的物理/数学含义再分步展开" in sys_prompt
+    assert "上方正文默认略去了末尾参考文献列表以省上下文" in sys_prompt
+    assert 'read_paper_pages(paper_id="current", ...)' in sys_prompt
+    assert "不要给外部摘要乱加 [P.x]" in sys_prompt
+
+    # Prior history user message is untouched; current turn carries current_page
+    assert "【当前阅读位置：" not in msgs_p6[1]["content"]
+    assert msgs_p6[-1]["content"].startswith("【当前阅读位置：P.6】")
+    assert "用户问题：这一页的实验参数合理吗？" in msgs_p6[-1]["content"]
+
+
+# ---------------------------------------------------------------------------
+# 13. Reader profile & search_chat_history
+# ---------------------------------------------------------------------------
+
+
+def test_reader_profile_storage_readonly_and_persistence(tmp_path: Path):
+    fresh_db = Database(tmp_path / "fresh_profile.db", data_dir=tmp_path / "data")
+
+    # On an initialized DB, reading never inserts a default row
+    initial = research_storage.get_reader_profile(fresh_db)
+    assert initial.content == ""
+    assert initial.updated_at is None
+    with fresh_db.connect() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM reader_profile").fetchone()[0]
+        assert count == 0
+
+    # On a legacy DB without the table, reading never implicitly creates the table
+    with fresh_db.connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS reader_profile")
+    legacy_read = research_storage.get_reader_profile(fresh_db)
+    assert legacy_read.content == ""
+    assert legacy_read.updated_at is None
+    with fresh_db.connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reader_profile'"
+        ).fetchone()
+    assert row is None
+
+    saved = research_storage.save_reader_profile(
+        fresh_db, "  方向：超表面光学\r\n偏好：先物理图像后推导\r保留中间步骤  "
+    )
+    assert saved.content == "方向：超表面光学\n偏好：先物理图像后推导\n保留中间步骤"
+    assert saved.updated_at is not None
+
+    loaded = research_storage.get_reader_profile(fresh_db)
+    assert loaded.content == saved.content
+    assert loaded.updated_at == saved.updated_at
+
+    cleared = research_storage.save_reader_profile(fresh_db, "  \r\n ")
+    assert cleared.content == ""
+    assert research_storage.get_reader_profile(fresh_db).content == ""
+
+
+def test_reader_profile_rest_api_crud_and_validation(chat_workspace):
+    client, _, _, _ = chat_workspace
+
+    r0 = client.get("/api/reader-profile")
+    assert r0.status_code == 200
+    assert r0.json() == {"content": "", "updated_at": None}
+
+    r1 = client.put(
+        "/api/reader-profile",
+        json={"content": "研究方向：微纳光学\r\n偏好：推导尽量详细"},
+    )
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["content"] == "研究方向：微纳光学\n偏好：推导尽量详细"
+    assert body1["updated_at"] is not None
+
+    r2 = client.get("/api/reader-profile")
+    assert r2.status_code == 200
+    assert r2.json() == body1
+
+    r_too_long = client.put(
+        "/api/reader-profile",
+        json={"content": "a" * (READER_PROFILE_MAX_CHARS + 1)},
+    )
+    assert r_too_long.status_code == 422
+    assert client.get("/api/reader-profile").json()["content"] == body1["content"]
+
+    r_clear = client.put("/api/reader-profile", json={"content": ""})
+    assert r_clear.status_code == 200
+    assert r_clear.json()["content"] == ""
+    assert client.get("/api/reader-profile").json()["content"] == ""
+
+
+def test_build_chat_messages_reader_profile_injection_and_cache_stability():
+    paper_ctx = "论文标题：Demo\n总页数：8 页\n【论文全文】\n[P.1 · S001] Body"
+    msgs_no_profile = paper_chat.build_chat_messages(
+        paper_context=paper_ctx,
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="总结摘要",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=1,
+        current_year_month="2026-12",
+        reader_profile="   ",
+    )
+    sys_no_profile = msgs_no_profile[0]["content"]
+    assert "用户阅读画像" not in sys_no_profile
+    assert "共 6 个纯只读工具" in sys_no_profile
+    assert "search_chat_history" in sys_no_profile
+
+    profile_text = "微纳光学博士生；熟悉 FDTD 与耦合模理论，省略基础线性代数定义。"
+    msgs_p2 = paper_chat.build_chat_messages(
+        paper_context=paper_ctx,
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="解释公式 (1)",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=2,
+        current_year_month="2026-12",
+        reader_profile=profile_text,
+    )
+    msgs_p7 = paper_chat.build_chat_messages(
+        paper_context=paper_ctx,
+        compacted_summary="",
+        history_messages=[],
+        compacted_until_msg_id=None,
+        user_content="解释图 3 实验结果",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=7,
+        current_year_month="2026-12",
+        reader_profile=profile_text,
+    )
+
+    sys_p2 = msgs_p2[0]["content"]
+    assert sys_p2 == msgs_p7[0]["content"]
+    assert "用户阅读画像与长期偏好" in sys_p2
+    assert "不得覆盖上方诚实边界与数据隔离原则" in sys_p2
+    assert profile_text in sys_p2
+    assert sys_p2.index("用户阅读画像与长期偏好") < sys_p2.index("【论文全文】")
+    assert msgs_p2[-1]["content"].startswith("【当前阅读位置：P.2】")
+    assert msgs_p7[-1]["content"].startswith("【当前阅读位置：P.7】")
+
+
+def test_tool_search_chat_history_scopes_paired_context_and_sanitizes_images(
+    tool_db: Database,
+):
+    b64_img = _make_png_data_url(64, 64)
+
+    curr_old = research_storage.create_chat_session(
+        tool_db, "paper_curr", title="当前论文旧会话"
+    )
+    research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=curr_old.id,
+        role="user",
+        content="请解释当前论文里的共振耦合相位调控。",
+        attachments=[
+            ChatAttachmentInput(
+                page_num=1,
+                quote_text="Pancharatnam-Berry phase gradient quote",
+                image_data_url=b64_img,
+            )
+        ],
+    )
+    research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=curr_old.id,
+        role="assistant",
+        content=f"当前论文通过几何相位实现 42 度偏折。\n![草图]({b64_img})",
+    )
+
+    other_sess = research_storage.create_chat_session(
+        tool_db, "paper_other", title="他篇传感器讨论"
+    )
+    research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_other",
+        session_id=other_sess.id,
+        role="user",
+        content="这篇等离激元传感器的共振耦合损耗怎么评估？",
+    )
+    research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_other",
+        session_id=other_sess.id,
+        role="assistant",
+        content="该器件灵敏度达到 450 nm/RIU，并对比了介质波导约束。",
+    )
+
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+
+    res_all = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "共振耦合", "scope": "all"}),
+    )
+    assert res_all.status == "done"
+    assert "《Dielectric Metasurface Beam Steering》（当前论文）" in res_all.output
+    assert "《Plasmonic Biosensor Cavity Review》（文库他篇）" in res_all.output
+    assert "[用户提问]" in res_all.output
+    assert "[当时回答摘要]" in res_all.output
+    assert "42 度偏折" in res_all.output
+    assert "data:image/" not in res_all.output
+    assert "base64," not in res_all.output
+
+    res_curr = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "共振耦合", "scope": "current_paper"}),
+    )
+    assert res_curr.status == "done"
+    assert "paper_id=paper_curr" in res_curr.output
+    assert "paper_id=paper_other" not in res_curr.output
+
+    res_other = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "共振耦合", "scope": "other_papers"}),
+    )
+    assert res_other.status == "done"
+    assert "paper_id=paper_other" in res_other.output
+    assert "paper_id=paper_curr" not in res_other.output
+
+    # Hitting an assistant answer attaches the preceding user question
+    res_asst = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "450 nm/RIU", "scope": "other_papers"}),
+    )
+    assert res_asst.status == "done"
+    assert "[AI 回答]" in res_asst.output
+    assert "[对应提问]" in res_asst.output
+    assert "共振耦合损耗怎么评估" in res_asst.output
+
+    # Attachment quote_text remains searchable while image payload is stripped
+    res_quote = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "gradient quote", "scope": "current_paper"}),
+    )
+    assert res_quote.status == "done"
+    assert "[附带圈选摘录：Pancharatnam-Berry phase gradient quote]" in res_quote.output
+    assert "data:image/" not in res_quote.output
+    assert "base64," not in res_quote.output
+
+
+def test_tool_search_chat_history_excludes_active_turns_and_recalls_pre_compact(
+    tool_db: Database,
+):
+    sess = research_storage.create_chat_session(
+        tool_db, "paper_curr", title="长对话压缩测试"
+    )
+    m1, _ = research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=sess.id,
+        role="user",
+        content="早期问题：超表面色散补偿的群延迟公式是什么？",
+    )
+    m2, _ = research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=sess.id,
+        role="assistant",
+        content="早期回答：群延迟需要与波长平方成反比以消除色散。",
+    )
+    research_storage.save_chat_compaction(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=sess.id,
+        summary_text="压缩摘要：已讨论色散补偿基础。",
+        until_msg_id=m2.id,
+    )
+    m3, _ = research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=sess.id,
+        role="user",
+        content="当前活跃提问：色散补偿在 1550 nm 的带宽上限是多少？",
+    )
+    m4, _ = research_storage.append_chat_message(
+        tool_db,
+        paper_id="paper_curr",
+        session_id=sess.id,
+        role="assistant",
+        content="当前活跃回答：在 1550 nm 下色散补偿带宽可达 120 nm。",
+    )
+
+    record = research_storage.get_chat_session_record(tool_db, "paper_curr", sess.id)
+    assert record is not None
+    _, all_msgs, _, until_id = record
+    active_ids = {
+        m.id for m in paper_chat.select_active_history(all_msgs, until_id)
+    }
+    assert active_ids == {m3.id, m4.id}
+
+    executor = LibraryReadOnlyToolExecutor(
+        tool_db,
+        current_paper_id="paper_curr",
+        current_session_id=sess.id,
+        active_message_ids=active_ids,
+    )
+
+    # Pre-compact messages in the SAME session are recalled
+    res_pre = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "色散补偿", "scope": "current_paper"}),
+    )
+    assert res_pre.status == "done"
+    assert "群延迟公式" in res_pre.output or "波长平方成反比" in res_pre.output
+    assert "带宽上限" not in res_pre.output
+    assert "120 nm" not in res_pre.output
+    assert "压缩摘要" not in res_pre.output
+
+    # Active-only keywords are excluded (no self-search recursion)
+    res_active = executor.execute(
+        "search_chat_history",
+        json.dumps({"query": "120 nm", "scope": "current_paper"}),
+    )
+    assert res_active.status == "done"
+    assert "未找到" in res_active.output
+
+
+def test_tool_search_chat_history_zero_write_and_edge_cases(
+    tmp_path: Path, tool_db: Database
+):
+    # Legacy DB without chat tables: returns friendly message and never creates tables
+    fresh_db = Database(tmp_path / "no_chat.db", data_dir=tmp_path / "no_chat_data")
+    with fresh_db.connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS paper_chat_messages")
+        conn.execute("DROP TABLE IF EXISTS paper_chat_sessions")
+    fresh_exec = LibraryReadOnlyToolExecutor(fresh_db, current_paper_id="paper_x")
+
+    res_missing_tbl = fresh_exec.execute(
+        "search_chat_history", json.dumps({"query": "耦合模"})
+    )
+    assert res_missing_tbl.status == "done"
+    assert res_missing_tbl.output == "当前论文库尚未记录任何历史对话。"
+    with fresh_db.connect() as conn:
+        tbls = {
+            r[0]
+            for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+    assert "paper_chat_sessions" not in tbls
+    assert "paper_chat_messages" not in tbls
+
+    executor = LibraryReadOnlyToolExecutor(tool_db, current_paper_id="paper_curr")
+    res_empty_query = executor.execute(
+        "search_chat_history", json.dumps({"query": "   "})
+    )
+    assert res_empty_query.status == "error"
+    assert "不能为空" in res_empty_query.output
+
+    # Ensure tables exist before counting rows
+    research_storage.list_chat_sessions(tool_db, "paper_curr")
+    with tool_db.connect() as conn:
+        before_sessions = conn.execute(
+            "SELECT COUNT(*) FROM paper_chat_sessions"
+        ).fetchone()[0]
+        before_msgs = conn.execute(
+            "SELECT COUNT(*) FROM paper_chat_messages"
+        ).fetchone()[0]
+
+    res_miss = executor.execute(
+        "search_chat_history", json.dumps({"query": "完全不存在的冷门词xyz"})
+    )
+    assert res_miss.status == "done"
+    assert "未找到" in res_miss.output
+
+    with tool_db.connect() as conn:
+        after_sessions = conn.execute(
+            "SELECT COUNT(*) FROM paper_chat_sessions"
+        ).fetchone()[0]
+        after_msgs = conn.execute(
+            "SELECT COUNT(*) FROM paper_chat_messages"
+        ).fetchone()[0]
+    assert after_sessions == before_sessions
+    assert after_msgs == before_msgs
+
+
+def test_stream_message_e2e_injects_reader_profile_and_executes_search_chat_history(
+    chat_workspace, monkeypatch: pytest.MonkeyPatch
+):
+    client, db, paper_id, other_paper_id = chat_workspace
+
+    profile_content = "光学工程方向博士，偏好物理机制先行的推导方式。"
+    put_resp = client.put("/api/reader-profile", json={"content": profile_content})
+    assert put_resp.status_code == 200
+
+    other_sess = research_storage.create_chat_session(
+        db, other_paper_id, title="对照组增强因子"
+    )
+    research_storage.append_chat_message(
+        db,
+        paper_id=other_paper_id,
+        session_id=other_sess.id,
+        role="user",
+        content="对照组论文的局域场增强因子是多少？",
+    )
+    research_storage.append_chat_message(
+        db,
+        paper_id=other_paper_id,
+        session_id=other_sess.id,
+        role="assistant",
+        content="对照组在共振波长处的局域场增强因子约为 28 倍。",
+    )
+
+    curr_sess_id = (
+        client.post(f"/api/papers/{paper_id}/chat/sessions", json={})
+        .raise_for_status()
+        .json()["id"]
+    )
+
+    recorded_calls: list[dict[str, object]] = []
+
+    async def fake_stream_once(
+        cfg, messages, *, max_tokens=2400, tools=None, thinking_effort="medium"
+    ):
+        recorded_calls.append(
+            {"messages": copy.deepcopy(messages), "tools": tools}
+        )
+        if len(recorded_calls) == 1:
+            yield {
+                "type": "tool_calls",
+                "tool_calls": [
+                    {
+                        "id": "call_hist_e2e",
+                        "type": "function",
+                        "function": {
+                            "name": "search_chat_history",
+                            "arguments": json.dumps(
+                                {
+                                    "query": "局域场增强因子",
+                                    "scope": "other_papers",
+                                },
+                                ensure_ascii=False,
+                            ),
+                        },
+                    }
+                ],
+            }
+            return
+        yield {
+            "type": "delta",
+            "delta": "过往讨论中对照组增强因子约为 28 倍，本篇聚焦 94.2% 透射率 [P.2]。",
+        }
+
+    monkeypatch.setattr(paper_chat, "_stream_once", fake_stream_once)
+
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat/sessions/{curr_sess_id}/messages/stream",
+        json={
+            "use_server_default": False,
+            "base_url": "https://api.invalid/v1",
+            "api_key": "test-key",
+            "model": "qwen-plus",
+            "content": "之前聊另一篇对照组论文时提到的局域场增强因子是多少？",
+            "current_page": 2,
+        },
+    )
+
+    assert resp.status_code == 200
+    assert len(recorded_calls) == 2
+
+    round1_msgs = recorded_calls[0]["messages"]
+    assert isinstance(round1_msgs, list)
+    assert round1_msgs[0]["role"] == "system"
+    assert "用户阅读画像" in round1_msgs[0]["content"]
+    assert profile_content in round1_msgs[0]["content"]
+
+    round2_msgs = recorded_calls[1]["messages"]
+    assert isinstance(round2_msgs, list)
+    tool_msgs = [m for m in round2_msgs if m.get("role") == "tool"]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0]["name"] == "search_chat_history"
+    assert "28 倍" in tool_msgs[0]["content"]
+
+    events = _parse_sse_events(resp.text)
+    tool_events = [ev for ev in events if ev.get("type") == "tool_status"]
+    assert len(tool_events) == 2
+    assert all(ev.get("tool") == "search_chat_history" for ev in tool_events)
+    assert [ev.get("status") for ev in tool_events] == ["running", "done"]
+    assert events[-1]["type"] == "done"
+    assert (
+        events[-1]["assistant_message"]["content"]
+        == "过往讨论中对照组增强因子约为 28 倍，本篇聚焦 94.2% 透射率 [P.2]。"
+    )

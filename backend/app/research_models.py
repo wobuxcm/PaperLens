@@ -540,10 +540,14 @@ class ChatSessionCreate(StrictRequest):
     title: str = Field(default="", max_length=120)
 
 
+ThinkingEffort = Literal["off", "low", "medium", "high"]
+
+
 class ChatSendRequest(ModelOptions):
     content: str = Field(default="", max_length=4000)
     attachments: list[ChatAttachmentInput] = Field(default_factory=list, max_length=3)
     current_page: int = Field(default=1, ge=1)
+    thinking_effort: ThinkingEffort = "medium"
 
     @model_validator(mode="after")
     def require_content_or_attachment(self) -> ChatSendRequest:
@@ -560,5 +564,18 @@ class ChatCompactResponse(BaseModel):
     session: ChatSessionSummary
     summary_message: ChatMessageItem
     compacted_count: int
+
+
+READER_PROFILE_MAX_CHARS = 1200
+
+
+class ReaderProfileResponse(BaseModel):
+    content: str = ""
+    updated_at: str | None = None
+
+
+class ReaderProfileUpdate(StrictRequest):
+    content: str = Field(default="", max_length=READER_PROFILE_MAX_CHARS)
+
 
 

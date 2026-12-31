@@ -22,7 +22,8 @@ from app.research_models import (
     GlobalSearchHit, GlobalSearchResponse, GlobalSearchScope,
     HighlightCreate, HighlightItem, HighlightPatch,
     InkLayer, InkStrokeBulkDelete, InkStrokeCreate, InkStrokeItem,
-    LibraryFields, PaperDigestResponse, SaveSupplement, Supplement, VocabularyEdit,
+    LibraryFields, PaperDigestResponse, ReaderProfileResponse,
+    SaveSupplement, Supplement, VocabularyEdit,
     VocabularyItem, WordHit, WordSource,
 )
 
@@ -141,6 +142,11 @@ CREATE TABLE IF NOT EXISTS paper_chat_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_paper_chat_messages_session
     ON paper_chat_messages(session_id, created_at ASC);
+CREATE TABLE IF NOT EXISTS reader_profile (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    content TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -1464,4 +1470,41 @@ def delete_chat_session(db: Database, paper_id: str, session_id: str) -> bool:
             (session_id, paper_id),
         )
     return cur.rowcount > 0
+
+
+def get_reader_profile(db: Database) -> ReaderProfileResponse:
+    """Read the user's explicit reading profile without implicitly creating rows."""
+    with db.connect() as conn:
+        if not _table_exists(conn, "reader_profile"):
+            return ReaderProfileResponse(content="", updated_at=None)
+        row = conn.execute(
+            "SELECT content, updated_at FROM reader_profile WHERE id = 1"
+        ).fetchone()
+    if row is None:
+        return ReaderProfileResponse(content="", updated_at=None)
+    return ReaderProfileResponse(
+        content=str(row["content"] or ""),
+        updated_at=str(row["updated_at"]) if row["updated_at"] else None,
+    )
+
+
+def save_reader_profile(db: Database, content: str) -> ReaderProfileResponse:
+    """Persist the user's explicit reading profile (global across all papers)."""
+    cleaned = (content or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    now = _now()
+    with db.connect() as conn:
+        ensure_tables(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO reader_profile (id, content, updated_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                content = excluded.content,
+                updated_at = excluded.updated_at
+            """,
+            (cleaned, now),
+        )
+    return ReaderProfileResponse(content=cleaned, updated_at=now)
+
 

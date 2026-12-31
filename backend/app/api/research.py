@@ -24,6 +24,7 @@ from app.research_models import (
     InkStrokeBulkDelete, InkStrokeItem,
     LibraryFields, ModelOptions, PaperArchiveExportResponse,
     PaperDigestRequest, PaperDigestResponse, PaperSymbolsResponse,
+    ReaderProfileResponse, ReaderProfileUpdate,
     RecognitionResult, RecognizeRequest, SaveSupplement,
     SeminarBriefRequest, SeminarBriefResponse,
     SpeechTranscribeRequest, SpeechTranscribeResponse,
@@ -42,6 +43,7 @@ from app.services.paper_chat import (
     select_active_history,
     stream_paper_chat_reply,
 )
+from app.services.paper_chat_tools import LibraryReadOnlyToolExecutor
 from app.services.reading_assistant import (
     ResearchModelError, answer_question, compare_papers, generate_seminar_brief,
 )
@@ -183,6 +185,18 @@ def clear_ask_history(request: Request, paper_id: str) -> OkResponse:
 def _sse_event(payload: dict[str, object]) -> str:
     import json as _json
     return f"data: {_json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+@router.get("/reader-profile")
+def get_reader_profile(request: Request) -> ReaderProfileResponse:
+    return research.get_reader_profile(_get_db(request))
+
+
+@router.put("/reader-profile")
+def update_reader_profile(
+    request: Request, body: ReaderProfileUpdate
+) -> ReaderProfileResponse:
+    return research.save_reader_profile(_get_db(request), body.content)
 
 
 @router.get("/papers/{paper_id}/chat/sessions")
@@ -344,6 +358,18 @@ async def stream_paper_chat_message(
         auto_title=True,
     )
 
+    reader_profile_res = await run_in_threadpool(research.get_reader_profile, db)
+    active_ids = {
+        m.id for m in select_active_history(history_messages, compacted_until_msg_id)
+    }
+    active_ids.add(user_msg.id)
+    tool_executor = LibraryReadOnlyToolExecutor(
+        db,
+        current_paper_id=paper_id,
+        current_session_id=session_id,
+        active_message_ids=active_ids,
+    )
+
     async def event_stream():
         yield _sse_event(
             {
@@ -367,9 +393,25 @@ async def stream_paper_chat_message(
                 user_content=body.content,
                 current_attachments=body.attachments,
                 current_images=resolved_images,
+                tool_executor=tool_executor,
+                thinking_effort=body.thinking_effort,
+                current_page=body.current_page,
+                reader_profile=reader_profile_res.content,
             ):
                 if ev["type"] == "notice":
                     yield _sse_event({"type": "notice", "message": ev["message"]})
+                elif ev["type"] == "thinking":
+                    yield _sse_event({"type": "thinking", "delta": ev["delta"]})
+                elif ev["type"] == "tool_status":
+                    yield _sse_event(
+                        {
+                            "type": "tool_status",
+                            "tool": ev["tool"],
+                            "label": ev["label"],
+                            "status": ev["status"],
+                            "round": ev["round"],
+                        }
+                    )
                 elif ev["type"] == "delta":
                     chunks.append(ev["delta"])
                     yield _sse_event({"type": "delta", "delta": ev["delta"]})
