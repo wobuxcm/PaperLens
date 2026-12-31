@@ -12,7 +12,7 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from app.api import routes as routes_mod
+from app.api import routes_translation as routes_translation_mod
 from app.config import Settings, build_settings
 from app.main import create_app
 from app.parser.noise import NoiseClassification, classify_paper_noise
@@ -394,7 +394,7 @@ def test_translate_api_stream_priority_order_skip_noise_and_db_persistence(
             on_batch_done(mapped)
         return mapped, []
 
-    monkeypatch.setattr(routes_mod, "translate_sentences_via_api", fake_translate)
+    monkeypatch.setattr(routes_translation_mod, "translate_sentences_via_api", fake_translate)
 
     res = client.post(
         f"/api/papers/{paper_id}/translate-api/stream",
@@ -493,7 +493,7 @@ def test_translate_api_stream_stops_on_client_disconnect(
         return mapped, []
 
     monkeypatch.setattr(Request, "is_disconnected", fake_is_disconnected)
-    monkeypatch.setattr(routes_mod, "translate_sentences_via_api", fake_translate)
+    monkeypatch.setattr(routes_translation_mod, "translate_sentences_via_api", fake_translate)
 
     res = client.post(
         f"/api/papers/{paper_id}/translate-api/stream",
@@ -560,7 +560,7 @@ def test_translate_api_stream_validation_and_error_event_never_leaks_key(
             f"Upstream failure for {secret_key} Authorization: Bearer {bearer_secret}"
         )
 
-    monkeypatch.setattr(routes_mod, "translate_sentences_via_api", failing_translate)
+    monkeypatch.setattr(routes_translation_mod, "translate_sentences_via_api", failing_translate)
 
     err_res = client.post(
         f"/api/papers/{paper_id}/translate-api/stream",
@@ -613,7 +613,7 @@ def test_translate_api_non_stream_supports_skip_noise_and_priority_page(
             on_batch_done(mapped)
         return mapped, []
 
-    monkeypatch.setattr(routes_mod, "translate_sentences_via_api", fake_translate)
+    monkeypatch.setattr(routes_translation_mod, "translate_sentences_via_api", fake_translate)
 
     res = client.post(
         f"/api/papers/{paper_id}/translate-api",

@@ -10,7 +10,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api import routes as routes_mod
+from app.api import routes_translation as routes_translation_mod
 from app.config import Settings, build_settings
 from app.main import create_app
 from app.schemas import ApiConfig, GlossaryTerm, SentenceItem
@@ -161,7 +161,7 @@ def test_translate_api_filters_by_page_nums(
             on_batch_done(mapped)
         return mapped, []
 
-    monkeypatch.setattr(routes_mod, "translate_sentences_via_api", fake_translate)
+    monkeypatch.setattr(routes_translation_mod, "translate_sentences_via_api", fake_translate)
 
     # Translate ONLY page 2
     res = client.post(
