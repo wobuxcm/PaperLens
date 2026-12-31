@@ -1,10 +1,12 @@
 export const TARGET_SAMPLE_RATE = 16000;
 export const DEFAULT_MAX_RECORDING_MS = 60_000;
+const SILENCE_PEAK_THRESHOLD = 0.0008;
 
 export interface WavRecordingResult {
   dataUrl: string;
   durationMs: number;
   byteLength: number;
+  silent?: boolean;
 }
 
 export interface WavRecordingOptions {
@@ -130,7 +132,7 @@ export function hasMediaRecorderSupport(): boolean {
   if (typeof navigator.mediaDevices.getUserMedia !== 'function') {
     return false;
   }
-  return getAudioContextConstructor() !== null;
+  return typeof MediaRecorder !== 'undefined' || getAudioContextConstructor() !== null;
 }
 
 export function hasBrowserSpeechSupport(): boolean {
@@ -221,6 +223,185 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function computePeakAmplitude(samples: Float32Array): number {
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const abs = Math.abs(samples[i] ?? 0);
+    if (abs > peak) {
+      peak = abs;
+    }
+  }
+  return peak;
+}
+
+function mixAudioBufferToMono(audioBuffer: AudioBuffer): Float32Array {
+  const channelCount = audioBuffer.numberOfChannels;
+  const length = audioBuffer.length;
+  if (channelCount <= 0 || length <= 0) {
+    return new Float32Array(0);
+  }
+  if (channelCount === 1) {
+    const ch0 = audioBuffer.getChannelData(0);
+    const out = new Float32Array(ch0.length);
+    out.set(ch0);
+    return out;
+  }
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < channelCount; c += 1) {
+    channels.push(audioBuffer.getChannelData(c));
+  }
+  const out = new Float32Array(length);
+  const inv = 1 / channelCount;
+  for (let i = 0; i < length; i += 1) {
+    let sum = 0;
+    for (let c = 0; c < channelCount; c += 1) {
+      sum += channels[c]?.[i] ?? 0;
+    }
+    out[i] = sum * inv;
+  }
+  // Guard against stereo devices where one channel is dead/phase-inverted: fall back to strongest channel
+  if (computePeakAmplitude(out) < SILENCE_PEAK_THRESHOLD) {
+    let bestChannel = channels[0]!;
+    let bestPeak = computePeakAmplitude(bestChannel);
+    for (let c = 1; c < channelCount; c += 1) {
+      const candidate = channels[c]!;
+      const p = computePeakAmplitude(candidate);
+      if (p > bestPeak) {
+        bestPeak = p;
+        bestChannel = candidate;
+      }
+    }
+    if (bestPeak > 0) {
+      out.set(bestChannel);
+    }
+  }
+  return out;
+}
+
+function decodeAudioBufferCompat(ctx: AudioContext, arrayBuffer: ArrayBuffer): Promise<AudioBuffer> {
+  return new Promise<AudioBuffer>((resolve, reject) => {
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('音频解码超时'));
+      }
+    }, 5000);
+    const onSuccess = (decoded: AudioBuffer): void => {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timeoutId);
+        resolve(decoded);
+      }
+    };
+    const onFail = (err: unknown): void => {
+      if (!settled) {
+        settled = true;
+        window.clearTimeout(timeoutId);
+        reject(err instanceof Error ? err : new Error('音频解码失败'));
+      }
+    };
+    try {
+      const copy = arrayBuffer.slice(0);
+      const maybePromise = ctx.decodeAudioData(copy, onSuccess, onFail);
+      if (maybePromise && typeof maybePromise.then === 'function') {
+        maybePromise.then(onSuccess, onFail);
+      }
+    } catch (err: unknown) {
+      onFail(err);
+    }
+  });
+}
+
+function pickPreferredRecorderMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') {
+    return '';
+  }
+  if (typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = isAppleWebKitBrowser()
+    ? ['audio/mp4', 'audio/mp4;codecs=mp4a.40.2', 'audio/webm;codecs=opus', 'audio/webm']
+    : ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  for (const candidate of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Ignore unsupported mime probe errors.
+    }
+  }
+  return '';
+}
+
+function normalizeServerAudioMime(rawMime: string): string {
+  const base = (rawMime || '').split(';')[0]?.trim().toLowerCase() ?? '';
+  switch (base) {
+    case 'audio/wav':
+    case 'audio/x-wav':
+    case 'audio/wave':
+      return 'audio/wav';
+    case 'audio/mp4':
+    case 'audio/x-m4a':
+    case 'audio/m4a':
+    case 'audio/aac':
+      return 'audio/mp4';
+    case 'audio/webm':
+      return 'audio/webm';
+    case 'audio/ogg':
+      return 'audio/ogg';
+    case 'audio/mpeg':
+      return 'audio/mpeg';
+    case 'audio/mp3':
+      return 'audio/mp3';
+    default:
+      return isAppleWebKitBrowser() ? 'audio/mp4' : 'audio/webm';
+  }
+}
+
+async function acquireMicrophoneStream(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+  } catch (err: unknown) {
+    if (
+      err instanceof DOMException &&
+      (err.name === 'NotAllowedError' ||
+        err.name === 'PermissionDeniedError' ||
+        err.name === 'SecurityError')
+    ) {
+      throw err;
+    }
+    return navigator.mediaDevices.getUserMedia({ audio: true });
+  }
+}
+
+function stopMediaStreamTracks(stream: MediaStream | null): void {
+  if (!stream) {
+    return;
+  }
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // Ignore track stop errors during teardown.
+    }
+  }
+}
+
+function closeAudioContextQuietly(ctx: AudioContext | null): void {
+  if (!ctx || ctx.state === 'closed') {
+    return;
+  }
+  void ctx.close().catch(() => undefined);
+}
+
 function mapMediaError(err: unknown): string {
   if (err instanceof DOMException) {
     if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
@@ -242,6 +423,193 @@ function mapMediaError(err: unknown): string {
   return '无法启动麦克风录音，请重试';
 }
 
+async function startMediaRecorderCapture(
+  stream: MediaStream,
+  prewarmedCtx: AudioContext | null,
+  options: WavRecordingOptions,
+): Promise<WavRecordingSession> {
+  const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_RECORDING_MS;
+  const preferredMime = pickPreferredRecorderMimeType();
+  const recorder = preferredMime
+    ? new MediaRecorder(stream, { mimeType: preferredMime })
+    : new MediaRecorder(stream);
+
+  const blobChunks: Blob[] = [];
+  let autoStopTimer: number | null = null;
+  let cancelled = false;
+  let stopped = false;
+  let startedAt = Date.now();
+  let cachedResult: Promise<WavRecordingResult> | null = null;
+  let stopPromiseResolve: (() => void) | null = null;
+
+  const clearAutoStop = (): void => {
+    if (autoStopTimer !== null) {
+      window.clearTimeout(autoStopTimer);
+      autoStopTimer = null;
+    }
+  };
+
+  recorder.ondataavailable = (event: BlobEvent): void => {
+    if (!cancelled && event.data && event.data.size > 0) {
+      blobChunks.push(event.data);
+    }
+  };
+
+  recorder.onstop = (): void => {
+    if (stopPromiseResolve) {
+      const resolve = stopPromiseResolve;
+      stopPromiseResolve = null;
+      resolve();
+    }
+  };
+
+  recorder.onerror = (): void => {
+    if (stopPromiseResolve) {
+      const resolve = stopPromiseResolve;
+      stopPromiseResolve = null;
+      resolve();
+    }
+  };
+
+  // Start without small timeslice so iPadOS Safari writes a complete, well-formed MP4 container on stop.
+  recorder.start();
+  startedAt = Date.now();
+
+  const waitForRecorderStop = (): Promise<void> => {
+    if (recorder.state === 'inactive') {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let done = false;
+      const finish = (): void => {
+        if (!done) {
+          done = true;
+          resolve();
+        }
+      };
+      stopPromiseResolve = finish;
+      window.setTimeout(finish, 2500);
+      try {
+        recorder.stop();
+      } catch {
+        finish();
+      }
+    });
+  };
+
+  const stop = (): Promise<WavRecordingResult> => {
+    if (cachedResult) {
+      return cachedResult;
+    }
+    cachedResult = (async (): Promise<WavRecordingResult> => {
+      clearAutoStop();
+      if (cancelled) {
+        stopMediaStreamTracks(stream);
+        closeAudioContextQuietly(prewarmedCtx);
+        return { dataUrl: '', durationMs: 0, byteLength: 0 };
+      }
+      if (!stopped) {
+        stopped = true;
+        await waitForRecorderStop();
+      }
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      stopMediaStreamTracks(stream);
+
+      const rawMime = recorder.mimeType || preferredMime || blobChunks[0]?.type || '';
+      const rawBlob = new Blob(blobChunks, { type: rawMime || undefined });
+      blobChunks.length = 0;
+
+      if (rawBlob.size === 0) {
+        closeAudioContextQuietly(prewarmedCtx);
+        return { dataUrl: '', durationMs, byteLength: 0 };
+      }
+
+      const rawArrayBuffer = await rawBlob.arrayBuffer();
+
+      // Primary output: decode recorded container to verified 16kHz 16-bit mono WAV so any ASR backend works cleanly.
+      const AudioCtx = getAudioContextConstructor();
+      const decodeCtx =
+        prewarmedCtx && prewarmedCtx.state !== 'closed'
+          ? prewarmedCtx
+          : AudioCtx
+            ? new AudioCtx()
+            : null;
+      if (decodeCtx) {
+        try {
+          const decoded = await decodeAudioBufferCompat(decodeCtx, rawArrayBuffer);
+          const mono = mixAudioBufferToMono(decoded);
+          const peak = computePeakAmplitude(mono);
+          if (mono.length > 0 && peak < SILENCE_PEAK_THRESHOLD) {
+            return {
+              dataUrl: '',
+              durationMs,
+              byteLength: 0,
+              silent: true,
+            };
+          }
+          if (mono.length > 0) {
+            const resampled = resampleLinear(mono, decoded.sampleRate, TARGET_SAMPLE_RATE);
+            const wavBytes = encodeWav16BitMono(resampled, TARGET_SAMPLE_RATE);
+            return {
+              dataUrl: `data:audio/wav;base64,${bytesToBase64(wavBytes)}`,
+              durationMs,
+              byteLength: wavBytes.byteLength,
+              silent: false,
+            };
+          }
+        } catch {
+          // Safari occasionally rejects decodeAudioData on fresh MP4 blobs; fall through to normalized direct upload.
+        } finally {
+          closeAudioContextQuietly(decodeCtx);
+        }
+      } else {
+        closeAudioContextQuietly(prewarmedCtx);
+      }
+
+      // Direct normalized container fallback (audio/mp4 on iPadOS Safari, audio/webm on Chrome/Edge).
+      const normalizedMime = normalizeServerAudioMime(rawMime);
+      const rawBytes = new Uint8Array(rawArrayBuffer);
+      return {
+        dataUrl: `data:${normalizedMime};base64,${bytesToBase64(rawBytes)}`,
+        durationMs,
+        byteLength: rawBytes.byteLength,
+        silent: false,
+      };
+    })();
+    return cachedResult;
+  };
+
+  if (Number.isFinite(maxDurationMs) && maxDurationMs > 0) {
+    autoStopTimer = window.setTimeout(() => {
+      if (stopped || cancelled) {
+        return;
+      }
+      options.onAutoStop?.();
+    }, maxDurationMs);
+  }
+
+  const cancel = (): void => {
+    if (cancelled) {
+      return;
+    }
+    cancelled = true;
+    stopped = true;
+    clearAutoStop();
+    blobChunks.length = 0;
+    try {
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+    } catch {
+      // Ignore stop errors during cancel.
+    }
+    stopMediaStreamTracks(stream);
+    closeAudioContextQuietly(prewarmedCtx);
+  };
+
+  return { stop, cancel };
+}
+
 export async function startWavRecording(
   options: WavRecordingOptions = {},
 ): Promise<WavRecordingSession> {
@@ -251,17 +619,54 @@ export async function startWavRecording(
   if (!hasMediaRecorderSupport()) {
     throw new Error('当前浏览器不支持麦克风录音');
   }
+
+  // Synchronously pre-warm AudioContext inside the user click gesture before any await (critical for iPadOS Safari).
   const AudioCtx = getAudioContextConstructor();
-  if (!AudioCtx) {
+  let audioContext: AudioContext | null = null;
+  if (AudioCtx) {
+    try {
+      audioContext = new AudioCtx();
+      if (audioContext.state === 'suspended') {
+        void audioContext.resume().catch(() => undefined);
+      }
+    } catch {
+      audioContext = null;
+    }
+  }
+
+  let stream: MediaStream | null = null;
+  try {
+    stream = await acquireMicrophoneStream();
+  } catch (err: unknown) {
+    closeAudioContextQuietly(audioContext);
+    throw new Error(mapMediaError(err));
+  }
+
+  // Prefer native MediaRecorder (uses iPadOS hardware AAC pipeline and avoids ScriptProcessorNode zero-audio bug).
+  if (typeof MediaRecorder !== 'undefined') {
+    try {
+      return await startMediaRecorderCapture(stream, audioContext, options);
+    } catch {
+      // Fall back to WebAudio capture if MediaRecorder initialization fails on this browser.
+    }
+  }
+
+  if (!audioContext && AudioCtx) {
+    try {
+      audioContext = new AudioCtx();
+    } catch {
+      audioContext = null;
+    }
+  }
+  if (!audioContext) {
+    stopMediaStreamTracks(stream);
     throw new Error('当前浏览器不支持音频采集');
   }
 
   const maxDurationMs = options.maxDurationMs ?? DEFAULT_MAX_RECORDING_MS;
-  let stream: MediaStream | null = null;
-  let audioContext: AudioContext | null = null;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
   let processorNode: ScriptProcessorNode | null = null;
-  let zeroGainNode: GainNode | null = null;
+  let quietGainNode: GainNode | null = null;
   let autoStopTimer: number | null = null;
   let cleaned = false;
   let cancelled = false;
@@ -300,50 +705,29 @@ export async function startWavRecording(
       }
       sourceNode = null;
     }
-    if (zeroGainNode) {
+    if (quietGainNode) {
       try {
-        zeroGainNode.disconnect();
+        quietGainNode.disconnect();
       } catch {
         // Ignore already disconnected node.
       }
-      zeroGainNode = null;
+      quietGainNode = null;
     }
-    if (stream) {
-      for (const track of stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore track stop errors during teardown.
-        }
-      }
-      stream = null;
-    }
-    if (audioContext) {
-      const ctx = audioContext;
-      audioContext = null;
-      if (ctx.state !== 'closed') {
-        void ctx.close().catch(() => undefined);
-      }
-    }
+    stopMediaStreamTracks(stream);
+    stream = null;
+    closeAudioContextQuietly(audioContext);
+    audioContext = null;
   };
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        channelCount: 1,
-      },
-    });
-    audioContext = new AudioCtx();
     if (audioContext.state === 'suspended') {
       await audioContext.resume();
     }
     sourceSampleRate = audioContext.sampleRate;
     sourceNode = audioContext.createMediaStreamSource(stream);
     processorNode = audioContext.createScriptProcessor(4096, 1, 1);
-    zeroGainNode = audioContext.createGain();
-    zeroGainNode.gain.value = 0;
+    quietGainNode = audioContext.createGain();
+    quietGainNode.gain.value = 0.00001;
 
     processorNode.onaudioprocess = (event: AudioProcessingEvent): void => {
       if (frozen || cancelled || cleaned) {
@@ -360,8 +744,8 @@ export async function startWavRecording(
     };
 
     sourceNode.connect(processorNode);
-    processorNode.connect(zeroGainNode);
-    zeroGainNode.connect(audioContext.destination);
+    processorNode.connect(quietGainNode);
+    quietGainNode.connect(audioContext.destination);
     startedAt = Date.now();
   } catch (err: unknown) {
     cleanup();
@@ -403,6 +787,14 @@ export async function startWavRecording(
       const merged = mergeFloat32Chunks(chunks, totalSamples);
       chunks.length = 0;
       totalSamples = 0;
+      if (merged.length > 0 && computePeakAmplitude(merged) < SILENCE_PEAK_THRESHOLD) {
+        return {
+          dataUrl: '',
+          durationMs: frozenDurationMs,
+          byteLength: 0,
+          silent: true,
+        };
+      }
       const resampled = resampleLinear(merged, sourceSampleRate, TARGET_SAMPLE_RATE);
       const wavBytes = encodeWav16BitMono(resampled, TARGET_SAMPLE_RATE);
       const dataUrl = `data:audio/wav;base64,${bytesToBase64(wavBytes)}`;
@@ -410,6 +802,7 @@ export async function startWavRecording(
         dataUrl,
         durationMs: frozenDurationMs,
         byteLength: wavBytes.byteLength,
+        silent: false,
       };
     });
     return cachedResult;

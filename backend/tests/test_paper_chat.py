@@ -11,15 +11,21 @@ import httpx
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.api import research as research_api
 from app.config import build_settings
 from app.main import create_app
 from app.research_models import (
+    MAX_CHAT_CONTEXT_PAPERS,
+    MAX_CHAT_LOCAL_FILE_CHARS,
+    MAX_CHAT_LOCAL_FILES_TOTAL_CHARS,
     READER_PROFILE_MAX_CHARS,
     ChatAttachmentInput,
     ChatAttachmentStored,
+    ChatLocalFileInput,
     ChatMessageItem,
+    ChatSendRequest,
     LibraryFields,
 )
 from app.schemas import ApiConfig, PaperSummary, SentenceItem
@@ -1765,11 +1771,14 @@ def test_stream_once_strips_all_thinking_params_on_400_and_emits_reasoning_conte
 
         def stream(self, method, url, headers=None, json=None):
             captured_payloads.append(copy.deepcopy(json))
-            attempt_idx = len(captured_payloads)
+            payload = json or {}
+            reject_thinking = any(
+                k in payload for k in ("enable_thinking", "thinking_budget")
+            )
 
             class FakeStreamResp:
                 def __init__(self):
-                    self.status_code = 400 if attempt_idx == 1 else 200
+                    self.status_code = 400 if reject_thinking else 200
                     self.headers = {"content-type": "text/event-stream"}
 
                 async def __aenter__(self):
@@ -1812,11 +1821,12 @@ def test_stream_once_strips_all_thinking_params_on_400_and_emits_reasoning_conte
         return items
 
     events = asyncio.run(_run())
-    assert len(captured_payloads) == 2
+    assert len(captured_payloads) == 3
     assert captured_payloads[0]["enable_thinking"] is True
     assert captured_payloads[0]["thinking_budget"] == 16384
-    assert "enable_thinking" not in captured_payloads[1]
-    assert "thinking_budget" not in captured_payloads[1]
+    assert "stream_options" not in captured_payloads[1]
+    assert "enable_thinking" not in captured_payloads[2]
+    assert "thinking_budget" not in captured_payloads[2]
     assert events == [
         {"type": "thinking", "delta": "先推导边界条件"},
         {"type": "thinking", "delta": "再验证量纲"},
@@ -2399,3 +2409,495 @@ def test_stream_message_e2e_injects_reader_profile_and_executes_search_chat_hist
         events[-1]["assistant_message"]["content"]
         == "过往讨论中对照组增强因子约为 28 倍，本篇聚焦 94.2% 透射率 [P.2]。"
     )
+
+
+# ---------------------------------------------------------------------------
+# 14. Reference papers, local chat files & token usage
+# ---------------------------------------------------------------------------
+
+
+def test_extract_local_chat_file_pdf_text_and_zero_library_write(
+    chat_workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    client, db, _, _ = chat_workspace
+    pdfs_dir = db.data_dir / "pdfs"
+
+    with db.connect() as conn:
+        before_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+    before_pdf_files = sorted(p.name for p in pdfs_dir.iterdir())
+
+    # 1) In-memory 2-page PDF extraction
+    with pymupdf.open() as doc:
+        p1 = doc.new_page()
+        p1.insert_text((50, 60), "Local Reference Page One: Dispersion Relation", fontsize=12)
+        p2 = doc.new_page()
+        p2.insert_text((50, 60), "Local Reference Page Two: Boundary Condition", fontsize=12)
+        pdf_bytes = doc.tobytes()
+
+    resp_pdf = client.post(
+        "/api/chat/extract-local-file",
+        files={"file": ("notes_ref.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert resp_pdf.status_code == 200
+    pdf_data = resp_pdf.json()
+    assert pdf_data["name"] == "notes_ref.pdf"
+    assert pdf_data["page_count"] == 2
+    assert pdf_data["truncated"] is False
+    assert "[P.1]" in pdf_data["content_text"]
+    assert "Dispersion Relation" in pdf_data["content_text"]
+    assert "[P.2]" in pdf_data["content_text"]
+    assert "Boundary Condition" in pdf_data["content_text"]
+    assert pdf_data["char_count"] == len(pdf_data["content_text"])
+
+    # 2) Plain-text .py and .md extraction (including >12,000 char truncation)
+    py_body = "def calc_phase(lam: float) -> float:\n    return 2.0 * 3.14159 / lam\n"
+    resp_py = client.post(
+        "/api/chat/extract-local-file",
+        files={"file": ("solver.py", py_body.encode("utf-8"), "text/x-python")},
+    )
+    assert resp_py.status_code == 200
+    py_data = resp_py.json()
+    assert py_data["name"] == "solver.py"
+    assert py_data["page_count"] is None
+    assert py_data["truncated"] is False
+    assert "def calc_phase" in py_data["content_text"]
+
+    long_md = "# Long Note\n" + ("A" * (MAX_CHAT_LOCAL_FILE_CHARS + 500))
+    resp_md = client.post(
+        "/api/chat/extract-local-file",
+        files={"file": ("notes.md", long_md.encode("utf-8"), "text/markdown")},
+    )
+    assert resp_md.status_code == 200
+    md_data = resp_md.json()
+    assert md_data["name"] == "notes.md"
+    assert md_data["page_count"] is None
+    assert md_data["truncated"] is True
+    assert md_data["char_count"] <= MAX_CHAT_LOCAL_FILE_CHARS
+
+    # 3) Empty file -> 400, >10MB -> 413
+    resp_empty = client.post(
+        "/api/chat/extract-local-file",
+        files={"file": ("empty.md", b"", "text/markdown")},
+    )
+    assert resp_empty.status_code == 400
+
+    oversized = b"x" * (10 * 1024 * 1024 + 1)
+    resp_big = client.post(
+        "/api/chat/extract-local-file",
+        files={"file": ("huge.txt", oversized, "text/plain")},
+    )
+    assert resp_big.status_code == 413
+
+    # Verify zero writes to papers table and pdfs_dir
+    with db.connect() as conn:
+        after_papers = conn.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
+    after_pdf_files = sorted(p.name for p in pdfs_dir.iterdir())
+    assert after_papers == before_papers
+    assert after_pdf_files == before_pdf_files
+
+    # 4) Global password gate enabled -> unauthenticated request returns 401
+    monkeypatch.setenv("PAPERLENS_SERVER_PASSWORD", "secret-gate-123")
+    auth_settings = build_settings(
+        project_root=tmp_path / "auth_ws",
+        data_dir=tmp_path / "auth_ws" / "data",
+        exchange_dir=tmp_path / "auth_ws" / "exchange",
+        zotero_dir=tmp_path / "auth_ws" / "zotero",
+        env_file=tmp_path / "auth_ws" / "unused.env",
+        host="127.0.0.1",
+        db_path=tmp_path / "auth_ws" / "db" / "auth.db",
+    )
+    auth_app = create_app(auth_settings, enable_watcher=False)
+    with TestClient(auth_app) as auth_client:
+        unauth_resp = auth_client.post(
+            "/api/chat/extract-local-file",
+            files={"file": ("check.md", b"# Hello", "text/markdown")},
+        )
+        assert unauth_resp.status_code == 401
+
+
+def test_chat_send_request_local_files_and_context_papers_validation(chat_workspace):
+    client, _, paper_id, other_paper_id = chat_workspace
+    sess_id = (
+        client.post(f"/api/papers/{paper_id}/chat/sessions", json={})
+        .raise_for_status()
+        .json()["id"]
+    )
+
+    # Empty content allowed when local_files or context_paper_ids is present
+    req_local = ChatSendRequest(
+        content="   ",
+        local_files=[ChatLocalFileInput(name="readme.md", content_text="# Notes")],
+    )
+    assert req_local.local_files[0].name == "readme.md"
+
+    req_ctx = ChatSendRequest(
+        content="",
+        context_paper_ids=[other_paper_id],
+    )
+    assert req_ctx.context_paper_ids == [other_paper_id]
+
+    # Empty content with no attachments/context_paper_ids/local_files fails
+    with pytest.raises(ValidationError):
+        ChatSendRequest(content="   ")
+
+    # Exceeding 5 context_paper_ids -> ValidationError & HTTP 422
+    too_many_papers = [f"p_{i}" for i in range(MAX_CHAT_CONTEXT_PAPERS + 1)]
+    with pytest.raises(ValidationError):
+        ChatSendRequest(content="对比", context_paper_ids=too_many_papers)
+
+    resp_too_many_papers = client.post(
+        f"/api/papers/{paper_id}/chat/sessions/{sess_id}/messages/stream",
+        json={
+            "content": "对比这几篇论文",
+            "context_paper_ids": too_many_papers,
+        },
+    )
+    assert resp_too_many_papers.status_code == 422
+
+    # Exceeding 24,000 total local file chars -> ValidationError & HTTP 422
+    three_files_over_limit = [
+        {
+            "name": f"part_{idx}.txt",
+            "relative_path": f"src/part_{idx}.txt",
+            "content_text": "B" * 8001,
+        }
+        for idx in range(3)
+    ]
+    assert sum(len(f["content_text"]) for f in three_files_over_limit) > MAX_CHAT_LOCAL_FILES_TOTAL_CHARS
+    with pytest.raises(ValidationError):
+        ChatSendRequest(
+            content="",
+            local_files=[ChatLocalFileInput(**f) for f in three_files_over_limit],
+        )
+
+    resp_over_chars = client.post(
+        f"/api/papers/{paper_id}/chat/sessions/{sess_id}/messages/stream",
+        json={
+            "content": "",
+            "local_files": three_files_over_limit,
+        },
+    )
+    assert resp_over_chars.status_code == 422
+
+
+def test_build_chat_messages_injects_ref_papers_and_local_files_without_busting_cache():
+    ref_p1 = PaperSummary(
+        id="ref_01",
+        title="Reference Metasurface Study",
+        filename="ref01.pdf",
+        page_count=4,
+        total_sentences=20,
+        translated_sentences=0,
+        revealed_sentences=0,
+        created_at="2026-12-30T10:00:00Z",
+        updated_at="2026-12-30T10:00:00Z",
+        pdf_url="/data/ref01.pdf",
+    )
+    ref_p2 = PaperSummary(
+        id="ref_02",
+        title="Reference Plasmonic Cavity",
+        filename="ref02.pdf",
+        page_count=4,
+        total_sentences=20,
+        translated_sentences=0,
+        revealed_sentences=0,
+        created_at="2026-12-30T10:00:00Z",
+        updated_at="2026-12-30T10:00:00Z",
+        pdf_url="/data/ref02.pdf",
+    )
+    long_sents_1 = [
+        _sample_sentence(p, f"R1_{p}", f"Ref1 page {p} content " + ("alpha " * 320), paper_id="ref_01")
+        for p in range(1, 5)
+    ]
+    long_sents_2 = [
+        _sample_sentence(p, f"R2_{p}", f"Ref2 page {p} content " + ("beta " * 320), paper_id="ref_02")
+        for p in range(1, 5)
+    ]
+
+    ref_ctx, ref_titles = paper_chat.build_reference_papers_context(
+        [(ref_p1, long_sents_1), (ref_p2, long_sents_2)],
+        total_char_budget=12_000,
+        per_paper_max_chars=6_000,
+    )
+    assert ref_titles == ["Reference Metasurface Study", "Reference Plasmonic Cavity"]
+    assert "以上按预算节选前段内容" in ref_ctx
+    assert 'read_paper_pages(paper_id="ref_01"' in ref_ctx
+    assert len(ref_ctx) < 13_500
+
+    paper_ctx = "论文标题：Main Paper\n总页数：5 页\n【论文全文】\n[P.1 · S001] Main body"
+    history = [
+        ChatMessageItem(
+            id="m_hist_1",
+            session_id="s1",
+            paper_id="main_p",
+            role="user",
+            content="历史提问",
+            created_at="2026-12-30T10:01:00Z",
+        ),
+        ChatMessageItem(
+            id="m_hist_2",
+            session_id="s1",
+            paper_id="main_p",
+            role="assistant",
+            content="历史回答",
+            created_at="2026-12-30T10:01:10Z",
+        ),
+    ]
+    local_files = [
+        ChatLocalFileInput(
+            name="code.py",
+            relative_path="sim/code.py",
+            content_text="LOCAL_FILE_CONTENT_TOKEN_XYZ = 42",
+        )
+    ]
+
+    msgs_plain = paper_chat.build_chat_messages(
+        paper_context=paper_ctx,
+        compacted_summary="",
+        history_messages=history,
+        compacted_until_msg_id=None,
+        user_content="对比一下耦合效率",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=2,
+        current_year_month="2026-12",
+        reader_profile="研究方向：超表面",
+    )
+    msgs_attached = paper_chat.build_chat_messages(
+        paper_context=paper_ctx,
+        compacted_summary="",
+        history_messages=history,
+        compacted_until_msg_id=None,
+        user_content="对比一下耦合效率",
+        current_attachments=[],
+        current_images=[],
+        include_images=False,
+        enable_tools=True,
+        current_page=2,
+        current_year_month="2026-12",
+        reader_profile="研究方向：超表面",
+        reference_papers_context=ref_ctx,
+        local_files=local_files,
+    )
+
+    # Prompt cache prefix (messages[0]["content"]) stays byte-identical
+    assert msgs_attached[0]["content"] == msgs_plain[0]["content"]
+    # History messages remain untouched
+    assert msgs_attached[1]["content"] == "历史提问"
+    assert msgs_attached[2]["content"] == "历史回答"
+    assert "Reference Metasurface Study" not in msgs_attached[1]["content"]
+    assert "LOCAL_FILE_CONTENT_TOKEN_XYZ" not in msgs_attached[1]["content"]
+    # Both reference papers context and local files enter only the final user message
+    final_user_msg = msgs_attached[-1]["content"]
+    assert msgs_attached[-1]["role"] == "user"
+    assert "Reference Metasurface Study" in final_user_msg
+    assert "sim/code.py" in final_user_msg
+    assert "LOCAL_FILE_CONTENT_TOKEN_XYZ = 42" in final_user_msg
+
+
+def test_stream_once_extracts_usage_and_strips_stream_options_on_400(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Case A: First request carries stream_options and parses trailing SSE usage chunk
+    captured_ok: list[dict[str, object]] = []
+
+    class FakeOkAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            captured_ok.append(copy.deepcopy(json))
+
+            class FakeResp:
+                status_code = 200
+                headers = {"content-type": "text/event-stream"}
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aiter_lines(self):
+                    lines = [
+                        'data: {"choices":[{"delta":{"content":"解析完成。"}}]}',
+                        'data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":45,"total_tokens":165}}',
+                        "data: [DONE]",
+                    ]
+                    for line in lines:
+                        yield line
+
+            return FakeResp()
+
+    monkeypatch.setattr(paper_chat.httpx, "AsyncClient", FakeOkAsyncClient)
+    cfg = ApiConfig(
+        base_url="https://api.example.com/v1",
+        api_key="sk-test",
+        model="gpt-4o-mini",
+    )
+
+    async def _run_once():
+        out = []
+        async for ev in paper_chat._stream_once(
+            cfg,
+            [{"role": "user", "content": "hi"}],
+            thinking_effort="off",
+        ):
+            out.append(ev)
+        return out
+
+    events_ok = asyncio.run(_run_once())
+    assert len(captured_ok) == 1
+    assert captured_ok[0]["stream_options"] == {"include_usage": True}
+    assert events_ok == [
+        {"type": "delta", "delta": "解析完成。"},
+        {
+            "type": "usage",
+            "usage": {"prompt_tokens": 120, "completion_tokens": 45, "total_tokens": 165},
+        },
+    ]
+
+    # Case B: Upstream returns 400 when stream_options is present -> strips and retries
+    captured_retry: list[dict[str, object]] = []
+
+    class FakeRetryAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, json=None):
+            captured_retry.append(copy.deepcopy(json))
+            has_stream_opts = "stream_options" in (json or {})
+
+            class FakeResp:
+                status_code = 400 if has_stream_opts else 200
+                headers = {"content-type": "text/event-stream"}
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return None
+
+                async def aread(self):
+                    return b'{"error":"stream_options unsupported"}'
+
+                async def aiter_lines(self):
+                    for line in [
+                        'data: {"choices":[{"delta":{"content":"降级重试成功。"}}]}',
+                        "data: [DONE]",
+                    ]:
+                        yield line
+
+            return FakeResp()
+
+    monkeypatch.setattr(paper_chat.httpx, "AsyncClient", FakeRetryAsyncClient)
+    events_retry = asyncio.run(_run_once())
+    assert len(captured_retry) == 2
+    assert captured_retry[0]["stream_options"] == {"include_usage": True}
+    assert "stream_options" not in captured_retry[1]
+    assert events_retry == [{"type": "delta", "delta": "降级重试成功。"}]
+
+
+def test_stream_message_e2e_ref_papers_local_files_and_token_usage(
+    chat_workspace, monkeypatch: pytest.MonkeyPatch
+):
+    client, db, paper_id, other_paper_id = chat_workspace
+    curr_sess_id = (
+        client.post(f"/api/papers/{paper_id}/chat/sessions", json={})
+        .raise_for_status()
+        .json()["id"]
+    )
+
+    large_local_body = (
+        "FDTD_MAXWELL_SOLVER_BODY_MARKER_98765\n"
+        + "\n".join(f"step_{i} = compute_flux({i}, wavelength=1.55)" for i in range(30))
+    )
+    recorded_calls: list[dict[str, object]] = []
+
+    async def fake_stream_once(
+        cfg, messages, *, max_tokens=2400, tools=None, thinking_effort="medium"
+    ):
+        recorded_calls.append({"messages": copy.deepcopy(messages), "tools": tools})
+        yield {
+            "type": "delta",
+            "delta": "已结合对照组论文与本地 FDTD 脚本完成对比 [P.1]。",
+        }
+        yield {
+            "type": "usage",
+            "usage": {
+                "prompt_tokens": 345,
+                "completion_tokens": 67,
+                "total_tokens": 412,
+            },
+        }
+
+    monkeypatch.setattr(paper_chat, "_stream_once", fake_stream_once)
+
+    resp = client.post(
+        f"/api/papers/{paper_id}/chat/sessions/{curr_sess_id}/messages/stream",
+        json={
+            "use_server_default": False,
+            "base_url": "https://api.invalid/v1",
+            "api_key": "test-key",
+            "model": "qwen-plus",
+            "content": "请对比控制组论文与附件脚本里的波长设置。",
+            "context_paper_ids": [paper_id, other_paper_id],
+            "local_files": [
+                {
+                    "name": "simulation.py",
+                    "relative_path": "scripts/simulation.py",
+                    "content_text": large_local_body,
+                }
+            ],
+            "current_page": 1,
+        },
+    )
+    assert resp.status_code == 200
+    assert len(recorded_calls) == 1
+
+    upstream_msgs = recorded_calls[0]["messages"]
+    assert isinstance(upstream_msgs, list)
+    last_user_text = upstream_msgs[-1]["content"]
+    assert isinstance(last_user_text, str)
+
+    # Current paper ID is skipped from reference papers; other paper & local file body are injected
+    assert f"paper_id={other_paper_id}" in last_user_text
+    assert "Unrelated Control Paper" in last_user_text
+    assert f"paper_id={paper_id}" not in last_user_text
+    assert "scripts/simulation.py" in last_user_text
+    assert "FDTD_MAXWELL_SOLVER_BODY_MARKER_98765" in last_user_text
+
+    # Persisted SQLite user message has compact badge line without raw local file body
+    record = research_storage.get_chat_session_record(db, paper_id, curr_sess_id)
+    assert record is not None
+    _, stored_msgs, _, _ = record
+    user_msgs = [m for m in stored_msgs if m.role == "user"]
+    assert len(user_msgs) == 1
+    persisted_user_text = user_msgs[0].content
+    assert "参考论文：《Unrelated Control Paper》" in persisted_user_text
+    assert "Nanophotonic Metasurface Lens" not in persisted_user_text
+    assert "本地文件：scripts/simulation.py" in persisted_user_text
+    assert "FDTD_MAXWELL_SOLVER_BODY_MARKER_98765" not in persisted_user_text
+
+    # SSE done event includes exact token_usage
+    events = _parse_sse_events(resp.text)
+    assert events[-1]["type"] == "done"
+    assert events[-1]["token_usage"] == {
+        "prompt_tokens": 345,
+        "completion_tokens": 67,
+        "total_tokens": 412,
+    }

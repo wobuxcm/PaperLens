@@ -124,10 +124,41 @@ export interface ChatCompactResponse {
 }
 
 export const READER_PROFILE_MAX_CHARS = 1200;
+export const MAX_CHAT_CONTEXT_PAPERS = 5;
+export const MAX_CHAT_LOCAL_FILES = 8;
+export const MAX_CHAT_LOCAL_FILE_CHARS = 12_000;
+export const MAX_CHAT_LOCAL_FILES_TOTAL_CHARS = 24_000;
 
 export interface ReaderProfile {
   content: string;
   updated_at: string | null;
+}
+
+export interface ChatLocalFileInput {
+  name: string;
+  relative_path?: string;
+  content_text: string;
+}
+
+export interface ChatLocalFileDraft extends ChatLocalFileInput {
+  id: string;
+  char_count: number;
+  page_count: number | null;
+  truncated: boolean;
+}
+
+export interface ChatTokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface LocalFileExtractResponse {
+  name: string;
+  content_text: string;
+  char_count: number;
+  page_count: number | null;
+  truncated: boolean;
 }
 
 export type ChatStreamEvent =
@@ -154,6 +185,7 @@ export type ChatStreamEvent =
       type: 'done';
       assistant_message: ChatMessageItem;
       session: ChatSessionSummary;
+      token_usage?: ChatTokenUsage | null;
     }
   | { type: 'error'; message: string };
 export type Dimension = 'method' | 'metrics' | 'limitations';
@@ -344,6 +376,8 @@ export async function streamChatMessage(
       seq_id?: string | null;
       image_data_url?: string | null;
     }>;
+    context_paper_ids?: string[];
+    local_files?: ChatLocalFileInput[];
     current_page: number;
     thinking_effort?: ThinkingEffort;
   },
@@ -488,6 +522,14 @@ export const getReaderProfile = (): Promise<ReaderProfile> =>
   requestJson<ReaderProfile>('/api/reader-profile');
 export const saveReaderProfile = (content: string): Promise<ReaderProfile> =>
   json<ReaderProfile>('/api/reader-profile', { content }, 'PUT');
+export const extractLocalFileForChat = (file: File): Promise<LocalFileExtractResponse> => {
+  const form = new FormData();
+  form.append('file', file);
+  return requestJson<LocalFileExtractResponse>('/api/chat/extract-local-file', {
+    method: 'POST',
+    body: form,
+  });
+};
 export const pageImage = (id: string, page: number, box: Box = [0, 0, 1, 1]) =>
   `${base(id)}/page-crop?page=${page}&x0=${box[0]}&y0=${box[1]}&x1=${box[2]}&y1=${box[3]}`;
 

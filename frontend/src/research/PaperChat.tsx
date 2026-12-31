@@ -14,6 +14,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FileText,
+  Folder,
   History,
   Image as ImageIcon,
   Loader2,
@@ -21,7 +23,6 @@ import {
   Plus,
   SendHorizontal,
   Settings,
-  Slash,
   Sparkles,
   Square,
   Trash2,
@@ -41,13 +42,17 @@ import {
   streamChatMessage,
   type ChatAttachmentDraft,
   type ChatContextMode,
+  type ChatLocalFileDraft,
   type ChatMessageItem,
   type ChatSessionSummary,
+  type ChatTokenUsage,
   type ModelConfig,
   type ThinkingEffort,
   type ToolTarget,
 } from './api';
 import type { PaperTools } from './ResearchTools';
+import { ChatContextPickerModal } from './ChatContextPickerModal';
+import { computeContextUsageSummary, formatTokenCount } from './chatContextUsage';
 import { ReaderProfileDrawer } from './ReaderProfileDrawer';
 import { Dialog, ErrorLine } from './Shared';
 import { renderMarkdownNodes, type RenderMarkdownOptions } from '../utils/markdown';
@@ -104,12 +109,6 @@ const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     label: '清空当前对话',
     desc: '删除当前会话记录并重置为空白会话',
   },
-];
-
-const STARTER_PROMPTS: readonly string[] = [
-  '用 3 句话总结这篇论文的核心问题、方法创新与关键实验结论',
-  '梳理本文的整体方法流程与最核心的公式含义',
-  '实验相比基线提升了什么？论文存在哪些局限性？',
 ];
 
 const ATTACHMENT_QUICK_PROMPTS: ReadonlyArray<{ label: string; prompt: string }> = [
@@ -264,6 +263,7 @@ function renderToolTrace(steps: ChatToolStep[], isOnly: boolean) {
 
 export function PaperChat({
   paper,
+  papers,
   page,
   target,
   auth,
@@ -277,10 +277,14 @@ export function PaperChat({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [contextMode, setContextMode] = useState<ChatContextMode>('full');
+  const [paperCharCount, setPaperCharCount] = useState(0);
+  const [measuredUsage, setMeasuredUsage] = useState<ChatTokenUsage | null>(null);
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [readerProfile, setReaderProfile] = useState('');
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -291,6 +295,8 @@ export function PaperChat({
     const initial = buildAttachmentFromTarget(paper.id, target, page);
     return initial ? [initial] : [];
   });
+  const [selectedRefPaperIds, setSelectedRefPaperIds] = useState<string[]>([]);
+  const [pendingLocalFiles, setPendingLocalFiles] = useState<ChatLocalFileDraft[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>(() => auth?.model ?? '');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(readStoredThinkingEffort);
@@ -306,7 +312,6 @@ export function PaperChat({
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  const [slashForceOpen, setSlashForceOpen] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -319,6 +324,7 @@ export function PaperChat({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
   const effortMenuRef = useRef<HTMLDivElement | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const lastTargetNonceRef = useRef<number | undefined>(target.attachmentNonce);
   const prevPaperIdRef = useRef<string>(paper.id);
@@ -395,7 +401,7 @@ export function PaperChat({
     [thinkingEffort],
   );
 
-  const { activeMsgCount, activeChars } = useMemo(() => {
+  const { activeMsgCount } = useMemo(() => {
     let lastSummaryIdx = -1;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i]?.role === 'summary') {
@@ -404,23 +410,55 @@ export function PaperChat({
       }
     }
     let count = 0;
-    let chars = 0;
     for (let i = lastSummaryIdx + 1; i < messages.length; i += 1) {
       const m = messages[i];
       if (!m) continue;
       if (m.role === 'user' || m.role === 'assistant') {
         count += 1;
-        chars += m.content.length;
       }
     }
-    return { activeMsgCount: count, activeChars: chars };
+    return { activeMsgCount: count };
   }, [messages]);
 
-  const showCompactSuggest =
-    !streaming &&
-    !compacting &&
-    Boolean(activeSessionId) &&
-    (activeMsgCount >= 14 || activeChars >= 16000);
+  const contextUsage = useMemo(
+    () =>
+      computeContextUsageSummary({
+        modelName: effectiveAuth?.model ?? '',
+        paperCharCount,
+        pageCount: paper.page_count,
+        contextMode,
+        readerProfile,
+        messages,
+        inputText,
+        pendingAttachments,
+        selectedRefPaperCount: selectedRefPaperIds.length,
+        pendingLocalFiles,
+        measuredUsage,
+      }),
+    [
+      contextMode,
+      effectiveAuth?.model,
+      inputText,
+      measuredUsage,
+      messages,
+      paper.page_count,
+      paperCharCount,
+      pendingAttachments,
+      pendingLocalFiles,
+      readerProfile,
+      selectedRefPaperIds.length,
+    ],
+  );
+
+  const selectedRefPapers = useMemo(() => {
+    if (selectedRefPaperIds.length === 0) return [];
+    const byId = new Map(papers.map((p) => [p.id, p]));
+    return selectedRefPaperIds
+      .map((id) => byId.get(id))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [papers, selectedRefPaperIds]);
+
+  const attachedContextCount = selectedRefPaperIds.length + pendingLocalFiles.length;
 
   const chatMdOptions = useMemo<ChatMarkdownOptions>(
     () => ({
@@ -442,10 +480,10 @@ export function PaperChat({
     return list;
   }, [availableModels, auth?.model]);
 
-  // Slash menu state: trigger only when input starts with '/' and has no space, or manually toggled
+  // Slash menu state: trigger automatically when input starts with '/' and has no space
   const trimmedInput = inputText.trimStart();
   const isTypingSlash = /^\/[^\s]*$/.test(trimmedInput);
-  const slashMenuOpen = !streaming && !compacting && (isTypingSlash || slashForceOpen);
+  const slashMenuOpen = !streaming && !compacting && isTypingSlash;
   const slashQuery = isTypingSlash ? trimmedInput.slice(1).toLowerCase() : '';
 
   const filteredSlashCommands = useMemo(() => {
@@ -476,9 +514,14 @@ export function PaperChat({
       setCompletedToolTraces({});
       setCompletedThinkingTraces({});
       setPendingAttachments([]);
+      setSelectedRefPaperIds([]);
+      setPendingLocalFiles([]);
+      setPaperCharCount(0);
+      setMeasuredUsage(null);
       setNotice('');
       setError('');
       setSessionsDrawerOpen(false);
+      setContextPopoverOpen(false);
     }
 
     setLoadingSessions(true);
@@ -495,6 +538,8 @@ export function PaperChat({
             if (!alive) return;
             setMessages(detail.messages);
             setContextMode(detail.context_mode);
+            setPaperCharCount(detail.paper_char_count);
+            setMeasuredUsage(null);
           } finally {
             if (alive) setLoadingMessages(false);
           }
@@ -502,6 +547,8 @@ export function PaperChat({
           setActiveSessionId(null);
           setMessages([]);
           setContextMode('full');
+          setPaperCharCount(0);
+          setMeasuredUsage(null);
         }
       })
       .catch((err: unknown) => {
@@ -553,7 +600,7 @@ export function PaperChat({
   }, [thinkingEffort]);
 
   useEffect(() => {
-    if (!modelMenuOpen && !effortMenuOpen) return;
+    if (!modelMenuOpen && !effortMenuOpen && !contextPopoverOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
       const targetNode = ev.target as Node;
       if (modelMenuOpen && modelMenuRef.current && !modelMenuRef.current.contains(targetNode)) {
@@ -562,11 +609,19 @@ export function PaperChat({
       if (effortMenuOpen && effortMenuRef.current && !effortMenuRef.current.contains(targetNode)) {
         setEffortMenuOpen(false);
       }
+      if (
+        contextPopoverOpen &&
+        contextMenuRef.current &&
+        !contextMenuRef.current.contains(targetNode)
+      ) {
+        setContextPopoverOpen(false);
+      }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         setModelMenuOpen(false);
         setEffortMenuOpen(false);
+        setContextPopoverOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -575,7 +630,7 @@ export function PaperChat({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [modelMenuOpen, effortMenuOpen]);
+  }, [modelMenuOpen, effortMenuOpen, contextPopoverOpen]);
 
   // Auto-scroll message viewport when near bottom
   useEffect(() => {
@@ -610,6 +665,8 @@ export function PaperChat({
       const detail = await getChatSession(paper.id, sessionId);
       setMessages(detail.messages);
       setContextMode(detail.context_mode);
+      setPaperCharCount(detail.paper_char_count);
+      setMeasuredUsage(null);
       isNearBottomRef.current = true;
     } catch (err: unknown) {
       setError(errorText(err));
@@ -622,13 +679,15 @@ export function PaperChat({
     if (streaming || compacting) return null;
     setError('');
     setNotice('');
-    setSlashForceOpen(false);
     setSessionsDrawerOpen(false);
+    setProfileDrawerOpen(false);
+    setContextPopoverOpen(false);
     try {
       const created = await createChatSession(paper.id);
       setSessions((prev) => [created, ...prev]);
       setActiveSessionId(created.id);
       setMessages([]);
+      setMeasuredUsage(null);
       isNearBottomRef.current = true;
       window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
       return created.id;
@@ -653,9 +712,12 @@ export function PaperChat({
           const detail = await getChatSession(paper.id, nextSession.id);
           setMessages(detail.messages);
           setContextMode(detail.context_mode);
+          setPaperCharCount(detail.paper_char_count);
+          setMeasuredUsage(null);
         } else {
           setActiveSessionId(null);
           setMessages([]);
+          setMeasuredUsage(null);
         }
       }
     } catch (err: unknown) {
@@ -667,7 +729,7 @@ export function PaperChat({
 
   const handleCompactSession = useCallback(async (): Promise<void> => {
     if (streaming || compacting) return;
-    setSlashForceOpen(false);
+    setContextPopoverOpen(false);
     if (!effectiveAuth) {
       setError('尚未配置 AI 模型，请先点击右上角或下方「API 设置」完成配置。');
       return;
@@ -682,6 +744,7 @@ export function PaperChat({
     try {
       const res = await compactChatSession(paper.id, activeSessionId, effectiveAuth);
       setMessages((prev) => [...prev, res.summary_message]);
+      setMeasuredUsage(null);
       setSessions((prev) =>
         prev.map((s) => (s.id === res.session.id ? res.session : s)),
       );
@@ -722,8 +785,15 @@ export function PaperChat({
       if (streaming || compacting) return;
       const content = (overridePrompt !== undefined ? overridePrompt : inputText).trim();
       const attachmentsToSend = pendingAttachments;
+      const refPaperIdsToSend = selectedRefPaperIds;
+      const localFilesToSend = pendingLocalFiles;
 
-      if (!content && attachmentsToSend.length === 0) {
+      if (
+        !content &&
+        attachmentsToSend.length === 0 &&
+        refPaperIdsToSend.length === 0 &&
+        localFilesToSend.length === 0
+      ) {
         return;
       }
       if (!effectiveAuth) {
@@ -731,7 +801,6 @@ export function PaperChat({
         return;
       }
 
-      setSlashForceOpen(false);
       setError('');
       setNotice('');
 
@@ -750,10 +819,32 @@ export function PaperChat({
 
       const prevInput = inputText;
       const prevAttachments = pendingAttachments;
+      const prevRefPaperIds = selectedRefPaperIds;
+      const prevLocalFiles = pendingLocalFiles;
       if (overridePrompt === undefined) {
         setInputText('');
       }
       setPendingAttachments([]);
+      setSelectedRefPaperIds([]);
+      setPendingLocalFiles([]);
+
+      const badgeParts: string[] = [];
+      if (refPaperIdsToSend.length > 0) {
+        const titles = refPaperIdsToSend
+          .map((id) => papers.find((p) => p.id === id)?.title ?? id)
+          .map((t) => `《${t}》`)
+          .join('、');
+        badgeParts.push(`参考论文：${titles}`);
+      }
+      if (localFilesToSend.length > 0) {
+        badgeParts.push(
+          `本地文件：${localFilesToSend.map((f) => f.relative_path || f.name).join('、')}`,
+        );
+      }
+      const optimisticContent =
+        badgeParts.length > 0
+          ? `> ${badgeParts.join(' | ')}${content ? `\n\n${content}` : ''}`
+          : content;
 
       const tempUserId = `temp_user_${Date.now()}`;
       const optimisticUser: ChatMessageItem = {
@@ -761,7 +852,7 @@ export function PaperChat({
         session_id: sid,
         paper_id: paper.id,
         role: 'user',
-        content,
+        content: optimisticContent,
         attachments: attachmentsToSend.map((a) => ({
           page_num: a.page_num,
           quote_text: a.quote_text,
@@ -802,6 +893,12 @@ export function PaperChat({
               seq_id: a.seq_id ?? null,
               image_data_url: a.image_data_url ?? null,
             })),
+            context_paper_ids: refPaperIdsToSend,
+            local_files: localFilesToSend.map((lf) => ({
+              name: lf.name,
+              relative_path: lf.relative_path || '',
+              content_text: lf.content_text,
+            })),
             current_page: page,
             thinking_effort: thinkingEffort,
           },
@@ -809,6 +906,7 @@ export function PaperChat({
             if (event.type === 'meta') {
               receivedMeta = true;
               setContextMode(event.context_mode);
+              setPaperCharCount(event.paper_char_count);
               if (event.notice) {
                 setNotice(event.notice);
               }
@@ -892,6 +990,9 @@ export function PaperChat({
                 }));
               }
               setMessages((prev) => [...prev, event.assistant_message]);
+              if (event.token_usage) {
+                setMeasuredUsage(event.token_usage);
+              }
               setStreamingText('');
               setStreamingThinking('');
               setToolSteps([]);
@@ -960,6 +1061,8 @@ export function PaperChat({
             setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
             if (overridePrompt === undefined) setInputText(prevInput);
             setPendingAttachments(prevAttachments);
+            setSelectedRefPaperIds(prevRefPaperIds);
+            setPendingLocalFiles(prevLocalFiles);
           }
           setError(errorText(err));
         }
@@ -971,13 +1074,25 @@ export function PaperChat({
         setToolSteps([]);
       }
     },
-    [activeSessionId, compacting, effectiveAuth, inputText, page, paper.id, pendingAttachments, streaming, thinkingEffort],
+    [
+      activeSessionId,
+      compacting,
+      effectiveAuth,
+      inputText,
+      page,
+      paper.id,
+      papers,
+      pendingAttachments,
+      pendingLocalFiles,
+      selectedRefPaperIds,
+      streaming,
+      thinkingEffort,
+    ],
   );
 
   const executeSlashCommand = useCallback(
     async (cmdId: SlashCommandDef['id']): Promise<void> => {
       setInputText('');
-      setSlashForceOpen(false);
       if (cmdId === 'new') {
         await handleNewSession();
         return;
@@ -1052,7 +1167,6 @@ export function PaperChat({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setSlashForceOpen(false);
         if (isTypingSlash) setInputText('');
         return;
       }
@@ -1173,17 +1287,105 @@ export function PaperChat({
                 已压缩
               </span>
             )}
-            {showCompactSuggest && (
+            <div className="pl-chat-ctx-meter-wrap" ref={contextMenuRef}>
               <button
                 type="button"
-                className="pl-chat-compact-suggest-btn"
-                title={`当前活跃 ${activeMsgCount} 条消息（约 ${activeChars} 字），点击执行 /compact 压缩上下文省额度`}
-                onClick={() => void handleCompactSession()}
+                className={`pl-chat-ctx-usage-btn is-${contextUsage.level}`}
+                aria-label="查看上下文用量详情"
+                aria-expanded={contextPopoverOpen}
+                onClick={() => {
+                  setEffortMenuOpen(false);
+                  setModelMenuOpen(false);
+                  setContextPopoverOpen((v) => !v);
+                }}
+                title={`上下文已用约 ${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.windowTokens)} tokens (${contextUsage.percent}%)${contextUsage.isMeasured ? ' · 含实测值' : ' · 估算值'}，点击查看明细`}
               >
-                <Minimize2 size={11} />
-                对话较长 · 压缩
+                <span className="pl-chat-ctx-bar" aria-hidden="true">
+                  <span
+                    className="pl-chat-ctx-bar-fill"
+                    style={{ width: `${Math.max(4, contextUsage.percent)}%` }}
+                  />
+                </span>
+                <span className="pl-chat-ctx-usage-text">
+                  {contextUsage.percent}% · {formatTokenCount(contextUsage.usedTokens)}/
+                  {formatTokenCount(contextUsage.windowTokens)}
+                </span>
               </button>
-            )}
+              {contextPopoverOpen && (
+                <div className="pl-chat-ctx-popover" role="region" aria-label="上下文用量明细">
+                  <div className="pl-chat-ctx-pop-head">
+                    <strong>上下文用量</strong>
+                    <span className="pl-chat-ctx-pop-tag">
+                      {contextUsage.isMeasured ? '模型实测 + 草稿' : '实时估算'}
+                    </span>
+                  </div>
+                  <div className="pl-chat-ctx-pop-bar">
+                    <span
+                      className={`pl-chat-ctx-pop-bar-fill is-${contextUsage.level}`}
+                      style={{ width: `${Math.max(3, contextUsage.percent)}%` }}
+                    />
+                  </div>
+                  <div className="pl-chat-ctx-pop-total">
+                    <span>
+                      {formatTokenCount(contextUsage.usedTokens)} /{' '}
+                      {formatTokenCount(contextUsage.windowTokens)} tokens
+                    </span>
+                    <strong>{contextUsage.percent}%</strong>
+                  </div>
+                  <div className="pl-chat-ctx-pop-rows">
+                    <div>
+                      <span>当前论文正文</span>
+                      <span>~{formatTokenCount(contextUsage.breakdown.paperBody)}</span>
+                    </div>
+                    {contextUsage.breakdown.readerProfile > 0 && (
+                      <div>
+                        <span>个人阅读画像</span>
+                        <span>~{formatTokenCount(contextUsage.breakdown.readerProfile)}</span>
+                      </div>
+                    )}
+                    {contextUsage.breakdown.summary > 0 && (
+                      <div>
+                        <span>此前压缩摘要</span>
+                        <span>~{formatTokenCount(contextUsage.breakdown.summary)}</span>
+                      </div>
+                    )}
+                    <div>
+                      <span>活跃对话历史</span>
+                      <span>~{formatTokenCount(contextUsage.breakdown.activeHistory)}</span>
+                    </div>
+                    {contextUsage.breakdown.pendingDraft > 0 && (
+                      <div>
+                        <span>待发草稿与附件</span>
+                        <span>~{formatTokenCount(contextUsage.breakdown.pendingDraft)}</span>
+                      </div>
+                    )}
+                    <div>
+                      <span>系统指令与工具</span>
+                      <span>~{formatTokenCount(contextUsage.breakdown.systemAndTools)}</span>
+                    </div>
+                  </div>
+                  {contextUsage.isMeasured &&
+                    contextUsage.measuredPromptTokens !== null &&
+                    contextUsage.measuredCompletionTokens !== null && (
+                      <p className="pl-chat-ctx-pop-foot-note">
+                        上轮实测：输入 {formatTokenCount(contextUsage.measuredPromptTokens)} · 输出{' '}
+                        {formatTokenCount(contextUsage.measuredCompletionTokens)}
+                      </p>
+                    )}
+                  {activeSessionId && activeMsgCount >= 2 && (
+                    <button
+                      type="button"
+                      className="pl-small pl-chat-ctx-compact-btn"
+                      disabled={streaming || compacting}
+                      onClick={() => void handleCompactSession()}
+                    >
+                      <Minimize2 size={12} />
+                      <span>立即压缩上下文（/compact）</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
           <div className="pl-chat-ribbon-right">
             {effectiveAuth && (
@@ -1375,27 +1577,8 @@ export function PaperChat({
 
           {!loadingSessions && !loadingMessages && messages.length === 0 && !streaming && (
             <div className="pl-chat-empty">
-              <div className="pl-chat-empty-icon">
-                <Sparkles size={20} />
-              </div>
-              <h3>整篇论文已在上下文中</h3>
-              <p>
-                直接提问、用左下角「圈问」套索带入公式图表，或输入 <code>/</code> 呼出{' '}
-                <code>/compact</code>、<code>/latex</code> 等命令；也支持跨库检索论文、读取个人笔记与查外部参考文献。
-              </p>
-              <div className="pl-chat-starters">
-                {STARTER_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    className="pl-chat-starter-btn"
-                    disabled={streaming || compacting}
-                    onClick={() => void handleSend(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
+              <Sparkles size={18} className="pl-chat-empty-icon" />
+              <span className="pl-chat-empty-text">有什么想讨论的？</span>
             </div>
           )}
 
@@ -1580,7 +1763,6 @@ export function PaperChat({
                   className="pl-icon"
                   aria-label="关闭命令面板"
                   onClick={() => {
-                    setSlashForceOpen(false);
                     if (isTypingSlash) setInputText('');
                   }}
                 >
@@ -1609,8 +1791,10 @@ export function PaperChat({
             </div>
           )}
 
-          {/* Pending Lasso / Equation Attachments Tray */}
-          {pendingAttachments.length > 0 && (
+          {/* Pending Attachments, Reference Papers & Local Files Tray */}
+          {(pendingAttachments.length > 0 ||
+            selectedRefPapers.length > 0 ||
+            pendingLocalFiles.length > 0) && (
             <div className="pl-chat-att-tray">
               <div className="pl-chat-att-chips">
                 {pendingAttachments.map((att) => (
@@ -1630,15 +1814,17 @@ export function PaperChat({
                       </span>
                     )}
                     <div className="pl-chat-att-chip-body">
-                      <span className="pl-chat-att-chip-page">P.{att.page_num} 圈选</span>
+                      <span className="pl-chat-att-chip-page">
+                        {att.quote_text.startsWith('[本地图片]') ? '本地图片' : `P.${att.page_num} 圈选`}
+                      </span>
                       <span className="pl-chat-att-chip-text">
-                        {att.quote_text || '含裁图/手写标注'}
+                        {att.quote_text.replace(/^\[本地图片\]\s*/, '') || '含裁图/手写标注'}
                       </span>
                     </div>
                     <button
                       type="button"
                       className="pl-chat-att-chip-del"
-                      aria-label="移除该圈选附件"
+                      aria-label="移除该图片附件"
                       onClick={() =>
                         setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
                       }
@@ -1647,21 +1833,71 @@ export function PaperChat({
                     </button>
                   </div>
                 ))}
-              </div>
 
-              <div className="pl-chat-quick-pills">
-                {ATTACHMENT_QUICK_PROMPTS.map((q) => (
-                  <button
-                    key={q.label}
-                    type="button"
-                    className="pl-chat-quick-pill"
-                    disabled={streaming || compacting}
-                    onClick={() => void handleSend(q.prompt)}
-                  >
-                    {q.label}
-                  </button>
+                {selectedRefPapers.map((rp) => (
+                  <div key={rp.id} className="pl-chat-att-chip is-context-chip">
+                    <span className="pl-chat-att-chip-icon is-ref">
+                      <Folder size={13} />
+                    </span>
+                    <div className="pl-chat-att-chip-body">
+                      <span className="pl-chat-att-chip-page">
+                        文库参考{rp.group_name ? ` · ${rp.group_name}` : ''}
+                      </span>
+                      <span className="pl-chat-att-chip-text">{rp.title}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="pl-chat-att-chip-del"
+                      aria-label={`移除参考论文 ${rp.title}`}
+                      onClick={() =>
+                        setSelectedRefPaperIds((prev) => prev.filter((id) => id !== rp.id))
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+
+                {pendingLocalFiles.map((lf) => (
+                  <div key={lf.id} className="pl-chat-att-chip is-context-chip">
+                    <span className="pl-chat-att-chip-icon is-file">
+                      <FileText size={13} />
+                    </span>
+                    <div className="pl-chat-att-chip-body">
+                      <span className="pl-chat-att-chip-page">
+                        本地文件 · {lf.char_count.toLocaleString()} 字
+                      </span>
+                      <span className="pl-chat-att-chip-text">{lf.relative_path || lf.name}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="pl-chat-att-chip-del"
+                      aria-label={`移除本地文件 ${lf.name}`}
+                      onClick={() =>
+                        setPendingLocalFiles((prev) => prev.filter((item) => item.id !== lf.id))
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
                 ))}
               </div>
+
+              {pendingAttachments.length > 0 && (
+                <div className="pl-chat-quick-pills">
+                  {ATTACHMENT_QUICK_PROMPTS.map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      className="pl-chat-quick-pill"
+                      disabled={streaming || compacting}
+                      onClick={() => void handleSend(q.prompt)}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1669,16 +1905,21 @@ export function PaperChat({
           <div className="pl-chat-input-box">
             <button
               type="button"
-              className={`pl-chat-slash-trigger ${slashMenuOpen ? 'is-active' : ''}`}
+              className={`pl-chat-attach-trigger${attachedContextCount > 0 ? ' has-items' : ''}`}
               disabled={streaming || compacting}
-              title="快捷命令（/compact、/new、/summary、/latex、/note）"
-              aria-label="打开斜杠命令面板"
+              title="添加文库论文/分组或本地文件/文件夹"
+              aria-label="添加参考文件或文件夹"
               onClick={() => {
-                setSlashForceOpen((prev) => !prev);
-                textareaRef.current?.focus();
+                setContextPopoverOpen(false);
+                setEffortMenuOpen(false);
+                setModelMenuOpen(false);
+                setPickerOpen(true);
               }}
             >
-              <Slash size={14} />
+              <Plus size={15} />
+              {attachedContextCount > 0 && (
+                <span className="pl-chat-attach-count">{attachedContextCount}</span>
+              )}
             </button>
 
             <textarea
@@ -1689,16 +1930,11 @@ export function PaperChat({
               value={inputText}
               disabled={streaming || compacting}
               maxLength={4000}
-              onChange={(e) => {
-                setInputText(e.target.value);
-                if (slashForceOpen && !e.target.value.startsWith('/')) {
-                  setSlashForceOpen(false);
-                }
-              }}
+              onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleTextareaKeyDown}
               placeholder={
-                pendingAttachments.length > 0
-                  ? '针对圈选提问（留空直接回车亦可解读），输入 / 呼出命令…'
+                pendingAttachments.length > 0 || attachedContextCount > 0
+                  ? '针对附带资料提问（留空直接回车亦可解读），输入 / 呼出命令…'
                   : '向整篇论文提问，输入 / 呼出命令（Enter 发送）…'
               }
             />
@@ -1745,7 +1981,11 @@ export function PaperChat({
                   aria-label="发送消息"
                   title="发送 (Enter)"
                   disabled={
-                    compacting || (!inputText.trim() && pendingAttachments.length === 0)
+                    compacting ||
+                    (!inputText.trim() &&
+                      pendingAttachments.length === 0 &&
+                      selectedRefPaperIds.length === 0 &&
+                      pendingLocalFiles.length === 0)
                   }
                   onClick={() => {
                     const exact = SLASH_COMMANDS.find(
@@ -1764,6 +2004,29 @@ export function PaperChat({
             </div>
           </div>
         </div>
+
+        {pickerOpen && (
+          <ChatContextPickerModal
+            currentPaperId={paper.id}
+            currentPage={page}
+            papers={papers}
+            selectedPaperIds={selectedRefPaperIds}
+            localFiles={pendingLocalFiles}
+            imageAttachmentsCount={pendingAttachments.length}
+            maxImageAttachments={MAX_ATTACHMENTS}
+            onChangeSelectedPaperIds={setSelectedRefPaperIds}
+            onAddLocalFiles={(nextFiles) =>
+              setPendingLocalFiles((prev) => [...prev, ...nextFiles])
+            }
+            onRemoveLocalFile={(id) =>
+              setPendingLocalFiles((prev) => prev.filter((item) => item.id !== id))
+            }
+            onAddLocalImages={(nextImages) =>
+              setPendingAttachments((prev) => [...prev, ...nextImages].slice(0, MAX_ATTACHMENTS))
+            }
+            onClose={() => setPickerOpen(false)}
+          />
+        )}
       </div>
 
       {lightboxUrl && (

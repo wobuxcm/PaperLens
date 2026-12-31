@@ -4,9 +4,10 @@ from __future__ import annotations
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
+import pymupdf
 
 from app.api.routes import _get_db, _get_settings, _resolve_api_config
 from app.config import load_server_llm_config
@@ -22,7 +23,8 @@ from app.research_models import (
     HighlightCreate, HighlightItem, HighlightPatch,
     InkBulkDeleteResponse, InkLayer, InkStrokeBatchCreate,
     InkStrokeBulkDelete, InkStrokeItem,
-    LibraryFields, ModelOptions, PaperArchiveExportResponse,
+    LibraryFields, LocalFileExtractResponse, MAX_CHAT_LOCAL_FILE_CHARS,
+    ModelOptions, PaperArchiveExportResponse,
     PaperDigestRequest, PaperDigestResponse, PaperSymbolsResponse,
     ReaderProfileResponse, ReaderProfileUpdate,
     RecognitionResult, RecognizeRequest, SaveSupplement,
@@ -38,6 +40,7 @@ from app.services.ingest import ensure_page_sizes
 from app.services.paper_chat import (
     FULL_PAPER_CHAR_LIMIT,
     build_paper_context,
+    build_reference_papers_context,
     compact_chat_history,
     resolve_chat_model,
     select_active_history,
@@ -185,6 +188,80 @@ def clear_ask_history(request: Request, paper_id: str) -> OkResponse:
 def _sse_event(payload: dict[str, object]) -> str:
     import json as _json
     return f"data: {_json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+_MAX_LOCAL_CHAT_UPLOAD_BYTES = 10 * 1024 * 1024
+
+
+def _extract_local_file_bytes(filename: str, raw: bytes) -> LocalFileExtractResponse:
+    safe_name = (Path(filename or "file").name or "file")[:180]
+    suffix = Path(safe_name).suffix.lower()
+    if suffix == ".pdf":
+        try:
+            with pymupdf.open(stream=raw, filetype="pdf") as doc:
+                page_count = len(doc)
+                parts: list[str] = []
+                used = 0
+                truncated = False
+                for idx in range(page_count):
+                    page_text = (doc[idx].get_text("text") or "").strip()
+                    if not page_text:
+                        continue
+                    block = f"[P.{idx + 1}]\n{page_text}"
+                    if used + len(block) > MAX_CHAT_LOCAL_FILE_CHARS:
+                        remain = MAX_CHAT_LOCAL_FILE_CHARS - used
+                        if remain > 120:
+                            parts.append(block[:remain].rstrip() + "…")
+                        truncated = True
+                        break
+                    parts.append(block)
+                    used += len(block) + 2
+        except Exception as exc:
+            raise HTTPException(400, f"无法解析该 PDF 文件：{safe_name}") from exc
+        extracted = "\n\n".join(parts).strip()
+        if not extracted:
+            raise HTTPException(400, f"PDF 文件「{safe_name}」未提取到可用文本（可能是纯扫描件）。")
+        return LocalFileExtractResponse(
+            name=safe_name,
+            content_text=extracted,
+            char_count=len(extracted),
+            page_count=page_count,
+            truncated=truncated,
+        )
+
+    try:
+        decoded = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            decoded = raw.decode("gb18030")
+        except UnicodeDecodeError as exc:
+            raise HTTPException(400, f"文件「{safe_name}」不是受支持的 PDF 或纯文本文件。") from exc
+    cleaned = decoded.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        raise HTTPException(400, f"文件「{safe_name}」内容为空。")
+    truncated = len(cleaned) > MAX_CHAT_LOCAL_FILE_CHARS
+    if truncated:
+        cleaned = cleaned[: MAX_CHAT_LOCAL_FILE_CHARS - 1].rstrip() + "…"
+    return LocalFileExtractResponse(
+        name=safe_name,
+        content_text=cleaned,
+        char_count=len(cleaned),
+        page_count=None,
+        truncated=truncated,
+    )
+
+
+@router.post("/chat/extract-local-file", response_model=LocalFileExtractResponse)
+async def extract_local_chat_file(
+    file: UploadFile = File(...),
+) -> LocalFileExtractResponse:
+    """In-memory read-only text extraction for local PDF/text attachments (never saved to disk or library)."""
+    raw = await file.read(_MAX_LOCAL_CHAT_UPLOAD_BYTES + 1)
+    if not raw:
+        raise HTTPException(400, "上传文件为空。")
+    if len(raw) > _MAX_LOCAL_CHAT_UPLOAD_BYTES:
+        raise HTTPException(413, "单个文件大小不能超过 10 MB。")
+    return await run_in_threadpool(_extract_local_file_bytes, file.filename or "document.pdf", raw)
 
 
 @router.get("/reader-profile")
@@ -345,13 +422,51 @@ async def stream_paper_chat_message(
         paper, sentences, focus_pages=focus_pages, query=query_for_focus
     )
 
+    # Load bounded reference paper excerpts (deduped, skipping current paper already in system prompt)
+    ref_paper_ids: list[str] = []
+    seen_ref_ids: set[str] = {paper_id}
+    for raw_rid in body.context_paper_ids:
+        rid = raw_rid.strip()
+        if rid and rid not in seen_ref_ids:
+            seen_ref_ids.add(rid)
+            ref_paper_ids.append(rid)
+
+    def _load_ref_papers() -> tuple[str, list[str]]:
+        if not ref_paper_ids:
+            return "", []
+        loaded: list[tuple[PaperSummary, list]] = []
+        for rid in ref_paper_ids:
+            ref_summary = db.get_paper_summary(rid)
+            if ref_summary is None:
+                continue
+            ref_sents = db.body_sentences(rid)
+            loaded.append((ref_summary, ref_sents))
+        return build_reference_papers_context(loaded)
+
+    reference_papers_context, ref_titles = await run_in_threadpool(_load_ref_papers)
+
+    # Store compact reference badge line in persisted user message without storing raw attached file contents
+    meta_badges: list[str] = []
+    if ref_titles:
+        meta_badges.append("参考论文：" + "、".join(f"《{t}》" for t in ref_titles))
+    if body.local_files:
+        meta_badges.append(
+            "本地文件：" + "、".join((lf.relative_path or lf.name) for lf in body.local_files)
+        )
+    stored_user_content = body.content.strip()
+    if meta_badges:
+        badge_line = "> " + " | ".join(meta_badges)
+        stored_user_content = (
+            f"{badge_line}\n\n{stored_user_content}" if stored_user_content else badge_line
+        )
+
     user_msg, updated_session = await run_in_threadpool(
         research.append_chat_message,
         db,
         paper_id=paper_id,
         session_id=session_id,
         role="user",
-        content=body.content,
+        content=stored_user_content,
         attachments=body.attachments,
         rendered_images=rendered_for_storage,
         model=None,
@@ -383,6 +498,7 @@ async def stream_paper_chat_message(
             }
         )
         chunks: list[str] = []
+        latest_usage: dict[str, int] | None = None
         try:
             async for ev in stream_paper_chat_reply(
                 config=active_model,
@@ -397,6 +513,8 @@ async def stream_paper_chat_message(
                 thinking_effort=body.thinking_effort,
                 current_page=body.current_page,
                 reader_profile=reader_profile_res.content,
+                reference_papers_context=reference_papers_context,
+                local_files=body.local_files,
             ):
                 if ev["type"] == "notice":
                     yield _sse_event({"type": "notice", "message": ev["message"]})
@@ -412,6 +530,8 @@ async def stream_paper_chat_message(
                             "round": ev["round"],
                         }
                     )
+                elif ev["type"] == "usage":
+                    latest_usage = ev["usage"]
                 elif ev["type"] == "delta":
                     chunks.append(ev["delta"])
                     yield _sse_event({"type": "delta", "delta": ev["delta"]})
@@ -433,6 +553,7 @@ async def stream_paper_chat_message(
                     "type": "done",
                     "assistant_message": assistant_msg.model_dump(),
                     "session": final_session.model_dump(),
+                    "token_usage": latest_usage,
                 }
             )
         except ResearchModelError as exc:

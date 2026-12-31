@@ -1,6 +1,7 @@
 """Speech-to-text transcription via OpenAI-compatible multimodal chat completions."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import httpx
@@ -10,6 +11,7 @@ from app.schemas import ApiConfig
 from app.services.reading_assistant import ResearchModelError
 from app.translator.api_client import _normalize_completions_url, _post_completion
 
+_logger = logging.getLogger(__name__)
 _UNSUPPORTED_MESSAGE = "当前模型服务不支持云端语音转写，请检查 DashScope 配置或使用浏览器听写"
 _ASR_MODEL_KEYWORDS = ("asr", "audio", "whisper")
 
@@ -95,6 +97,14 @@ async def transcribe_audio(
                 )
             choice = response.json()["choices"][0]
             text = _extract_content_text(choice["message"]["content"])
+            mime_header = body.audio_data_url.split(";", 1)[0].removeprefix("data:")
+            _logger.info(
+                "speech transcribe ok model=%s mime=%s data_len=%d text_len=%d",
+                model_name,
+                mime_header,
+                len(body.audio_data_url),
+                len(text),
+            )
             return SpeechTranscribeResponse(text=text, model=model_name)
     except ResearchModelError:
         raise

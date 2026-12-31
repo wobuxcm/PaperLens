@@ -152,6 +152,11 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
 
     try {
       const result = await session.stop();
+      if (result.silent) {
+        showError('未采集到麦克风声音，请检查设备麦克风权限或靠近麦克风重试');
+        resetActiveState();
+        return;
+      }
       if (!result.dataUrl || result.durationMs < MIN_AUDIO_DURATION_MS || result.byteLength <= 44) {
         showError('录音时间太短，请重试');
         resetActiveState();
@@ -351,9 +356,11 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
         }
         aria-pressed={phase === 'recording'}
         title={buttonTitle}
-        onMouseDown={(e) => {
-          // Keep cursor selection inside the target input or textarea while clicking mic.
-          e.preventDefault();
+        onPointerDown={(e) => {
+          // Keep cursor selection inside desktop input/textarea without disrupting touch activation on iPadOS.
+          if (e.pointerType === 'mouse') {
+            e.preventDefault();
+          }
         }}
         onClick={() => {
           void handleMainClick();
@@ -381,7 +388,11 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
           className={`pl-voice-cancel-btn is-${size}`}
           aria-label="取消录音"
           title="取消录音"
-          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            if (e.pointerType === 'mouse') {
+              e.preventDefault();
+            }
+          }}
           onClick={handleCancel}
         >
           <X size={cancelIconSize} />

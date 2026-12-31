@@ -542,17 +542,54 @@ class ChatSessionCreate(StrictRequest):
 
 ThinkingEffort = Literal["off", "low", "medium", "high"]
 
+MAX_CHAT_CONTEXT_PAPERS = 5
+MAX_CHAT_LOCAL_FILES = 8
+MAX_CHAT_LOCAL_FILE_CHARS = 12_000
+MAX_CHAT_LOCAL_FILES_TOTAL_CHARS = 24_000
+
+
+class ChatLocalFileInput(StrictRequest):
+    name: str = Field(min_length=1, max_length=180)
+    relative_path: str = Field(default="", max_length=320)
+    content_text: str = Field(min_length=1, max_length=MAX_CHAT_LOCAL_FILE_CHARS)
+
+
+class ChatTokenUsage(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class LocalFileExtractResponse(BaseModel):
+    name: str
+    content_text: str
+    char_count: int
+    page_count: int | None = None
+    truncated: bool = False
+
 
 class ChatSendRequest(ModelOptions):
     content: str = Field(default="", max_length=4000)
     attachments: list[ChatAttachmentInput] = Field(default_factory=list, max_length=3)
+    context_paper_ids: list[str] = Field(default_factory=list, max_length=MAX_CHAT_CONTEXT_PAPERS)
+    local_files: list[ChatLocalFileInput] = Field(default_factory=list, max_length=MAX_CHAT_LOCAL_FILES)
     current_page: int = Field(default=1, ge=1)
     thinking_effort: ThinkingEffort = "medium"
 
     @model_validator(mode="after")
     def require_content_or_attachment(self) -> ChatSendRequest:
-        if not self.content.strip() and not self.attachments:
-            raise ValueError("请输入问题或附带圈选内容。")
+        total_local_chars = sum(len(item.content_text) for item in self.local_files)
+        if total_local_chars > MAX_CHAT_LOCAL_FILES_TOTAL_CHARS:
+            raise ValueError(
+                f"本轮附带的本地文本总字数超过 {MAX_CHAT_LOCAL_FILES_TOTAL_CHARS} 字上限，请精简后再发送。"
+            )
+        if (
+            not self.content.strip()
+            and not self.attachments
+            and not self.context_paper_ids
+            and not self.local_files
+        ):
+            raise ValueError("请输入问题，或附带圈选内容、参考论文或本地文件。")
         return self
 
 
