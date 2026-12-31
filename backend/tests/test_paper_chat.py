@@ -272,6 +272,16 @@ def test_resolve_chat_model_routing_rules():
     assert routed_none is text_cfg
     assert notice_none is None
 
+    # Native multimodal Qwen3.5 / 3.6 / 3.8 models are kept without rerouting
+    for model_name in ("qwen3.5-flash", "qwen3.6-plus", "qwen3.8-flash"):
+        assert paper_chat.is_likely_vision_model(model_name) is True
+        qcfg = text_cfg.model_copy(update={"model": model_name})
+        routed_q, notice_q = paper_chat.resolve_chat_model(
+            qcfg, [model_name, "qwen-vl-max"], has_images=True
+        )
+        assert routed_q is qcfg
+        assert notice_q is None
+
 
 # ---------------------------------------------------------------------------
 # 3. select_active_history & build_chat_messages

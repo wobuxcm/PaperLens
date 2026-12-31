@@ -15,7 +15,6 @@ import {
   ChevronDown,
   Copy,
   FileText,
-  Folder,
   History,
   Image as ImageIcon,
   Loader2,
@@ -51,7 +50,7 @@ import {
   type ToolTarget,
 } from './api';
 import type { PaperTools } from './ResearchTools';
-import { ChatContextPickerModal } from './ChatContextPickerModal';
+import { ChatAttachMenu } from './ChatAttachMenu';
 import { computeContextUsageSummary, formatTokenCount } from './chatContextUsage';
 import { ReaderProfileDrawer } from './ReaderProfileDrawer';
 import { Dialog, ErrorLine } from './Shared';
@@ -263,7 +262,6 @@ function renderToolTrace(steps: ChatToolStep[], isOnly: boolean) {
 
 export function PaperChat({
   paper,
-  papers,
   page,
   target,
   auth,
@@ -284,7 +282,6 @@ export function PaperChat({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [readerProfile, setReaderProfile] = useState('');
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -295,7 +292,6 @@ export function PaperChat({
     const initial = buildAttachmentFromTarget(paper.id, target, page);
     return initial ? [initial] : [];
   });
-  const [selectedRefPaperIds, setSelectedRefPaperIds] = useState<string[]>([]);
   const [pendingLocalFiles, setPendingLocalFiles] = useState<ChatLocalFileDraft[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>(() => auth?.model ?? '');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -431,7 +427,6 @@ export function PaperChat({
         messages,
         inputText,
         pendingAttachments,
-        selectedRefPaperCount: selectedRefPaperIds.length,
         pendingLocalFiles,
         measuredUsage,
       }),
@@ -446,19 +441,8 @@ export function PaperChat({
       pendingAttachments,
       pendingLocalFiles,
       readerProfile,
-      selectedRefPaperIds.length,
     ],
   );
-
-  const selectedRefPapers = useMemo(() => {
-    if (selectedRefPaperIds.length === 0) return [];
-    const byId = new Map(papers.map((p) => [p.id, p]));
-    return selectedRefPaperIds
-      .map((id) => byId.get(id))
-      .filter((item): item is NonNullable<typeof item> => Boolean(item));
-  }, [papers, selectedRefPaperIds]);
-
-  const attachedContextCount = selectedRefPaperIds.length + pendingLocalFiles.length;
 
   const chatMdOptions = useMemo<ChatMarkdownOptions>(
     () => ({
@@ -514,7 +498,6 @@ export function PaperChat({
       setCompletedToolTraces({});
       setCompletedThinkingTraces({});
       setPendingAttachments([]);
-      setSelectedRefPaperIds([]);
       setPendingLocalFiles([]);
       setPaperCharCount(0);
       setMeasuredUsage(null);
@@ -785,15 +768,9 @@ export function PaperChat({
       if (streaming || compacting) return;
       const content = (overridePrompt !== undefined ? overridePrompt : inputText).trim();
       const attachmentsToSend = pendingAttachments;
-      const refPaperIdsToSend = selectedRefPaperIds;
       const localFilesToSend = pendingLocalFiles;
 
-      if (
-        !content &&
-        attachmentsToSend.length === 0 &&
-        refPaperIdsToSend.length === 0 &&
-        localFilesToSend.length === 0
-      ) {
+      if (!content && attachmentsToSend.length === 0 && localFilesToSend.length === 0) {
         return;
       }
       if (!effectiveAuth) {
@@ -819,23 +796,14 @@ export function PaperChat({
 
       const prevInput = inputText;
       const prevAttachments = pendingAttachments;
-      const prevRefPaperIds = selectedRefPaperIds;
       const prevLocalFiles = pendingLocalFiles;
       if (overridePrompt === undefined) {
         setInputText('');
       }
       setPendingAttachments([]);
-      setSelectedRefPaperIds([]);
       setPendingLocalFiles([]);
 
       const badgeParts: string[] = [];
-      if (refPaperIdsToSend.length > 0) {
-        const titles = refPaperIdsToSend
-          .map((id) => papers.find((p) => p.id === id)?.title ?? id)
-          .map((t) => `《${t}》`)
-          .join('、');
-        badgeParts.push(`参考论文：${titles}`);
-      }
       if (localFilesToSend.length > 0) {
         badgeParts.push(
           `本地文件：${localFilesToSend.map((f) => f.relative_path || f.name).join('、')}`,
@@ -893,7 +861,6 @@ export function PaperChat({
               seq_id: a.seq_id ?? null,
               image_data_url: a.image_data_url ?? null,
             })),
-            context_paper_ids: refPaperIdsToSend,
             local_files: localFilesToSend.map((lf) => ({
               name: lf.name,
               relative_path: lf.relative_path || '',
@@ -1061,7 +1028,6 @@ export function PaperChat({
             setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
             if (overridePrompt === undefined) setInputText(prevInput);
             setPendingAttachments(prevAttachments);
-            setSelectedRefPaperIds(prevRefPaperIds);
             setPendingLocalFiles(prevLocalFiles);
           }
           setError(errorText(err));
@@ -1081,10 +1047,8 @@ export function PaperChat({
       inputText,
       page,
       paper.id,
-      papers,
       pendingAttachments,
       pendingLocalFiles,
-      selectedRefPaperIds,
       streaming,
       thinkingEffort,
     ],
@@ -1287,105 +1251,6 @@ export function PaperChat({
                 已压缩
               </span>
             )}
-            <div className="pl-chat-ctx-meter-wrap" ref={contextMenuRef}>
-              <button
-                type="button"
-                className={`pl-chat-ctx-usage-btn is-${contextUsage.level}`}
-                aria-label="查看上下文用量详情"
-                aria-expanded={contextPopoverOpen}
-                onClick={() => {
-                  setEffortMenuOpen(false);
-                  setModelMenuOpen(false);
-                  setContextPopoverOpen((v) => !v);
-                }}
-                title={`上下文已用约 ${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.windowTokens)} tokens (${contextUsage.percent}%)${contextUsage.isMeasured ? ' · 含实测值' : ' · 估算值'}，点击查看明细`}
-              >
-                <span className="pl-chat-ctx-bar" aria-hidden="true">
-                  <span
-                    className="pl-chat-ctx-bar-fill"
-                    style={{ width: `${Math.max(4, contextUsage.percent)}%` }}
-                  />
-                </span>
-                <span className="pl-chat-ctx-usage-text">
-                  {contextUsage.percent}% · {formatTokenCount(contextUsage.usedTokens)}/
-                  {formatTokenCount(contextUsage.windowTokens)}
-                </span>
-              </button>
-              {contextPopoverOpen && (
-                <div className="pl-chat-ctx-popover" role="region" aria-label="上下文用量明细">
-                  <div className="pl-chat-ctx-pop-head">
-                    <strong>上下文用量</strong>
-                    <span className="pl-chat-ctx-pop-tag">
-                      {contextUsage.isMeasured ? '模型实测 + 草稿' : '实时估算'}
-                    </span>
-                  </div>
-                  <div className="pl-chat-ctx-pop-bar">
-                    <span
-                      className={`pl-chat-ctx-pop-bar-fill is-${contextUsage.level}`}
-                      style={{ width: `${Math.max(3, contextUsage.percent)}%` }}
-                    />
-                  </div>
-                  <div className="pl-chat-ctx-pop-total">
-                    <span>
-                      {formatTokenCount(contextUsage.usedTokens)} /{' '}
-                      {formatTokenCount(contextUsage.windowTokens)} tokens
-                    </span>
-                    <strong>{contextUsage.percent}%</strong>
-                  </div>
-                  <div className="pl-chat-ctx-pop-rows">
-                    <div>
-                      <span>当前论文正文</span>
-                      <span>~{formatTokenCount(contextUsage.breakdown.paperBody)}</span>
-                    </div>
-                    {contextUsage.breakdown.readerProfile > 0 && (
-                      <div>
-                        <span>个人阅读画像</span>
-                        <span>~{formatTokenCount(contextUsage.breakdown.readerProfile)}</span>
-                      </div>
-                    )}
-                    {contextUsage.breakdown.summary > 0 && (
-                      <div>
-                        <span>此前压缩摘要</span>
-                        <span>~{formatTokenCount(contextUsage.breakdown.summary)}</span>
-                      </div>
-                    )}
-                    <div>
-                      <span>活跃对话历史</span>
-                      <span>~{formatTokenCount(contextUsage.breakdown.activeHistory)}</span>
-                    </div>
-                    {contextUsage.breakdown.pendingDraft > 0 && (
-                      <div>
-                        <span>待发草稿与附件</span>
-                        <span>~{formatTokenCount(contextUsage.breakdown.pendingDraft)}</span>
-                      </div>
-                    )}
-                    <div>
-                      <span>系统指令与工具</span>
-                      <span>~{formatTokenCount(contextUsage.breakdown.systemAndTools)}</span>
-                    </div>
-                  </div>
-                  {contextUsage.isMeasured &&
-                    contextUsage.measuredPromptTokens !== null &&
-                    contextUsage.measuredCompletionTokens !== null && (
-                      <p className="pl-chat-ctx-pop-foot-note">
-                        上轮实测：输入 {formatTokenCount(contextUsage.measuredPromptTokens)} · 输出{' '}
-                        {formatTokenCount(contextUsage.measuredCompletionTokens)}
-                      </p>
-                    )}
-                  {activeSessionId && activeMsgCount >= 2 && (
-                    <button
-                      type="button"
-                      className="pl-small pl-chat-ctx-compact-btn"
-                      disabled={streaming || compacting}
-                      onClick={() => void handleCompactSession()}
-                    >
-                      <Minimize2 size={12} />
-                      <span>立即压缩上下文（/compact）</span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
           </div>
           <div className="pl-chat-ribbon-right">
             {effectiveAuth && (
@@ -1791,10 +1656,8 @@ export function PaperChat({
             </div>
           )}
 
-          {/* Pending Attachments, Reference Papers & Local Files Tray */}
-          {(pendingAttachments.length > 0 ||
-            selectedRefPapers.length > 0 ||
-            pendingLocalFiles.length > 0) && (
+          {/* Pending Attachments & Local Files Tray */}
+          {(pendingAttachments.length > 0 || pendingLocalFiles.length > 0) && (
             <div className="pl-chat-att-tray">
               <div className="pl-chat-att-chips">
                 {pendingAttachments.map((att) => (
@@ -1827,30 +1690,6 @@ export function PaperChat({
                       aria-label="移除该图片附件"
                       onClick={() =>
                         setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                      }
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                ))}
-
-                {selectedRefPapers.map((rp) => (
-                  <div key={rp.id} className="pl-chat-att-chip is-context-chip">
-                    <span className="pl-chat-att-chip-icon is-ref">
-                      <Folder size={13} />
-                    </span>
-                    <div className="pl-chat-att-chip-body">
-                      <span className="pl-chat-att-chip-page">
-                        文库参考{rp.group_name ? ` · ${rp.group_name}` : ''}
-                      </span>
-                      <span className="pl-chat-att-chip-text">{rp.title}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="pl-chat-att-chip-del"
-                      aria-label={`移除参考论文 ${rp.title}`}
-                      onClick={() =>
-                        setSelectedRefPaperIds((prev) => prev.filter((id) => id !== rp.id))
                       }
                     >
                       <X size={12} />
@@ -1903,24 +1742,26 @@ export function PaperChat({
 
           {/* Input Box Row */}
           <div className="pl-chat-input-box">
-            <button
-              type="button"
-              className={`pl-chat-attach-trigger${attachedContextCount > 0 ? ' has-items' : ''}`}
+            <ChatAttachMenu
+              currentPage={page}
               disabled={streaming || compacting}
-              title="添加文库论文/分组或本地文件/文件夹"
-              aria-label="添加参考文件或文件夹"
-              onClick={() => {
+              localFiles={pendingLocalFiles}
+              imageAttachmentsCount={pendingAttachments.length}
+              maxImageAttachments={MAX_ATTACHMENTS}
+              onBeforeOpen={() => {
                 setContextPopoverOpen(false);
                 setEffortMenuOpen(false);
                 setModelMenuOpen(false);
-                setPickerOpen(true);
               }}
-            >
-              <Plus size={15} />
-              {attachedContextCount > 0 && (
-                <span className="pl-chat-attach-count">{attachedContextCount}</span>
-              )}
-            </button>
+              onAddLocalFiles={(nextFiles) =>
+                setPendingLocalFiles((prev) => [...prev, ...nextFiles])
+              }
+              onAddLocalImages={(nextImages) =>
+                setPendingAttachments((prev) => [...prev, ...nextImages].slice(0, MAX_ATTACHMENTS))
+              }
+              onNotice={setNotice}
+              onError={setError}
+            />
 
             <textarea
               ref={textareaRef}
@@ -1933,13 +1774,140 @@ export function PaperChat({
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={handleTextareaKeyDown}
               placeholder={
-                pendingAttachments.length > 0 || attachedContextCount > 0
+                pendingAttachments.length > 0 || pendingLocalFiles.length > 0
                   ? '针对附带资料提问（留空直接回车亦可解读），输入 / 呼出命令…'
                   : '向整篇论文提问，输入 / 呼出命令（Enter 发送）…'
               }
             />
 
             <div className="pl-chat-input-tools">
+              <div className="pl-chat-ctx-meter-wrap" ref={contextMenuRef}>
+                {(() => {
+                  const ringCircumference = 2 * Math.PI * 7;
+                  const ringRatio =
+                    contextUsage.usedTokens > 0 && contextUsage.windowTokens > 0
+                      ? Math.max(
+                          0.06,
+                          Math.min(1, contextUsage.usedTokens / contextUsage.windowTokens),
+                        )
+                      : 0;
+                  const ringOffset = ringCircumference * (1 - ringRatio);
+                  return (
+                    <button
+                      type="button"
+                      className={`pl-chat-ctx-usage-btn is-${contextUsage.level}${
+                        contextPopoverOpen ? ' is-open' : ''
+                      }`}
+                      aria-label={`查看上下文用量详情（已用 ${contextUsage.percentText}）`}
+                      aria-expanded={contextPopoverOpen}
+                      onClick={() => {
+                        setEffortMenuOpen(false);
+                        setModelMenuOpen(false);
+                        setContextPopoverOpen((v) => !v);
+                      }}
+                      title={`上下文已用 ${contextUsage.percentText}（${formatTokenCount(contextUsage.usedTokens)} / ${formatTokenCount(contextUsage.windowTokens)} tokens${contextUsage.isMeasured ? ' · 含实测值' : ' · 估算值'}），点击查看明细`}
+                    >
+                      <svg
+                        className="pl-chat-ctx-ring"
+                        viewBox="0 0 20 20"
+                        width="18"
+                        height="18"
+                        aria-hidden="true"
+                      >
+                        <circle className="pl-chat-ctx-ring-track" cx="10" cy="10" r="7" />
+                        <circle
+                          className="pl-chat-ctx-ring-fill"
+                          cx="10"
+                          cy="10"
+                          r="7"
+                          strokeDasharray={ringCircumference}
+                          strokeDashoffset={ringOffset}
+                        />
+                      </svg>
+                    </button>
+                  );
+                })()}
+                {contextPopoverOpen && (
+                  <div className="pl-chat-ctx-popover" role="region" aria-label="上下文用量明细">
+                    <div className="pl-chat-ctx-pop-head">
+                      <strong>上下文用量</strong>
+                      <span className="pl-chat-ctx-pop-tag">
+                        {contextUsage.isMeasured ? '模型实测 + 草稿' : '实时估算'}
+                      </span>
+                    </div>
+                    <div className="pl-chat-ctx-pop-bar">
+                      <span
+                        className={`pl-chat-ctx-pop-bar-fill is-${contextUsage.level}`}
+                        style={{ width: `${Math.max(3, contextUsage.percent)}%` }}
+                      />
+                    </div>
+                    <div className="pl-chat-ctx-pop-total">
+                      <span>
+                        {formatTokenCount(contextUsage.usedTokens)} /{' '}
+                        {formatTokenCount(contextUsage.windowTokens)} tokens
+                      </span>
+                      <strong>{contextUsage.percentText}</strong>
+                    </div>
+                    <div className="pl-chat-ctx-pop-rows">
+                      <div>
+                        <span>当前论文正文</span>
+                        <span>~{formatTokenCount(contextUsage.breakdown.paperBody)}</span>
+                      </div>
+                      {contextUsage.breakdown.readerProfile > 0 && (
+                        <div>
+                          <span>个人阅读画像</span>
+                          <span>~{formatTokenCount(contextUsage.breakdown.readerProfile)}</span>
+                        </div>
+                      )}
+                      {contextUsage.breakdown.summary > 0 && (
+                        <div>
+                          <span>此前压缩摘要</span>
+                          <span>~{formatTokenCount(contextUsage.breakdown.summary)}</span>
+                        </div>
+                      )}
+                      <div>
+                        <span>活跃对话历史</span>
+                        <span>~{formatTokenCount(contextUsage.breakdown.activeHistory)}</span>
+                      </div>
+                      {contextUsage.breakdown.pendingDraft > 0 && (
+                        <div>
+                          <span>待发草稿与附件</span>
+                          <span>~{formatTokenCount(contextUsage.breakdown.pendingDraft)}</span>
+                        </div>
+                      )}
+                      <div>
+                        <span>系统指令与工具</span>
+                        <span>~{formatTokenCount(contextUsage.breakdown.systemAndTools)}</span>
+                      </div>
+                    </div>
+                    {contextUsage.isMeasured &&
+                      contextUsage.measuredPromptTokens !== null &&
+                      contextUsage.measuredCompletionTokens !== null && (
+                        <p className="pl-chat-ctx-pop-foot-note">
+                          上轮实测：输入 {formatTokenCount(contextUsage.measuredPromptTokens)} ·
+                          输出 {formatTokenCount(contextUsage.measuredCompletionTokens)}
+                        </p>
+                      )}
+                    {contextUsage.levelHint && (
+                      <p className={`pl-chat-ctx-pop-foot-note is-${contextUsage.level}`}>
+                        {contextUsage.levelHint}
+                      </p>
+                    )}
+                    {activeSessionId && activeMsgCount >= 2 && (
+                      <button
+                        type="button"
+                        className="pl-small pl-chat-ctx-compact-btn"
+                        disabled={streaming || compacting}
+                        onClick={() => void handleCompactSession()}
+                      >
+                        <Minimize2 size={12} />
+                        <span>立即压缩上下文（/compact）</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <VoiceInputButton
                 size="sm"
                 auth={effectiveAuth}
@@ -1984,7 +1952,6 @@ export function PaperChat({
                     compacting ||
                     (!inputText.trim() &&
                       pendingAttachments.length === 0 &&
-                      selectedRefPaperIds.length === 0 &&
                       pendingLocalFiles.length === 0)
                   }
                   onClick={() => {
@@ -2004,29 +1971,6 @@ export function PaperChat({
             </div>
           </div>
         </div>
-
-        {pickerOpen && (
-          <ChatContextPickerModal
-            currentPaperId={paper.id}
-            currentPage={page}
-            papers={papers}
-            selectedPaperIds={selectedRefPaperIds}
-            localFiles={pendingLocalFiles}
-            imageAttachmentsCount={pendingAttachments.length}
-            maxImageAttachments={MAX_ATTACHMENTS}
-            onChangeSelectedPaperIds={setSelectedRefPaperIds}
-            onAddLocalFiles={(nextFiles) =>
-              setPendingLocalFiles((prev) => [...prev, ...nextFiles])
-            }
-            onRemoveLocalFile={(id) =>
-              setPendingLocalFiles((prev) => prev.filter((item) => item.id !== id))
-            }
-            onAddLocalImages={(nextImages) =>
-              setPendingAttachments((prev) => [...prev, ...nextImages].slice(0, MAX_ATTACHMENTS))
-            }
-            onClose={() => setPickerOpen(false)}
-          />
-        )}
       </div>
 
       {lightboxUrl && (

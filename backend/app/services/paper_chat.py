@@ -41,7 +41,7 @@ _DEFAULT_IMAGE_PROMPT = (
 )
 
 _VISION_MODEL_RE = re.compile(
-    r"(?:vl|vision|omni|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-3|claude-4|qwen3\.5|qvq|pixtral|llava|glm-4v)",
+    r"(?:vl|vision|omni|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-3|claude-4|qwen3\.[568]|qvq|pixtral|llava|glm-4v)",
     re.I,
 )
 _QUERY_TOKEN_RE = re.compile(r"[a-zA-Z0-9_\-]{3,}|[\u4e00-\u9fff]{2,}")
