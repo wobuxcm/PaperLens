@@ -10,7 +10,7 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api import research as research_api
+from app.api import research_study as research_api
 from app.config import build_settings
 from app.main import create_app
 from app.services import reading_assistant as assistant
