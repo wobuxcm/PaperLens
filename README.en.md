@@ -9,9 +9,9 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web%20%7C%20iPad-6366f1.svg)](#quick-start)
 [![BYOK](https://img.shields.io/badge/AI-BYOK%20OpenAI%20Compatible-10b981.svg)](#2-full-paper-ai-agent-paperchat)
 
-Preserves **100% of the original PDF's two-column layout, figures, and equations** with article-style side-by-side bilingual reading, paired with a **full-paper Research AI Agent** that searches your library, queries OpenAlex/arXiv, and derives lassoed equations. Local-first, self-hostable, BYOK, and fully usable offline with 0 tokens.
+Stop bouncing between a PDF viewer and a translator: **PaperLens keeps 100% of the original two-column PDF layout on the left, syncs fluent article-style translation on the right, and lets you lasso any equation or figure to ask AI—with clickable page citations that jump straight back to the source.** Local-first, self-hostable, BYOK, and fully usable offline with 0 tokens.
 
-![Bilingual Split View and PaperChat AI Companion](docs/screenshots/bilingual-ai-chat.png)
+![PaperLens Core Workflow: Synced Bilingual Reading → Equation Lasso → KaTeX AI Derivation → Clickable Page Jump](docs/screenshots/demo-workflow.gif)
 
 ---
 
@@ -21,8 +21,6 @@ Preserves **100% of the original PDF's two-column layout, figures, and equations
 - **Three Bilingual Layouts**: **Original PDF ⇄ Article-Style Translation** *(default, continuous paragraphs + anchor-synced scrolling + bidirectional highlighting)*, **Row-Aligned Table** *(zero drift, per paragraph or sentence)*, and **Dual PDF Side-by-Side** *(mount `pdf2zh` / `BabelDOC` translated PDFs)*—plus a clean one-click **Original PDF** view.
 - **Current-Page-First SSE Streaming Translation**: Translates the page you are reading first with pause/resume auto-save; skips headers, footers, and references to save **20%–35% tokens** (zero-API external AI relay also supported).
 - **Zero-Clutter Reading UX**: Compact single-row top bar, smart margin cropping (`C`), pane swap, sync-scroll toggle, inline translation editing, and a bottom glass floating dock on sentence click.
-
-![Clean Paper Theme · Bilingual Reading](docs/screenshots/bilingual-paper.png)
 
 ### 2. Full-Paper AI Agent (PaperChat)
 - **Full-Paper Context + 6 Built-In Read-Only Research Tools**: Loads the entire manuscript with a live **1M-token context ring** and `/compact` compression; autonomously invokes tools to browse/search your local library, read other papers' pages, inspect your notes & chat history, and query **OpenAlex / arXiv**.
@@ -45,9 +43,15 @@ Preserves **100% of the original PDF's two-column layout, figures, and equations
 ## More Details (Click to Expand)
 
 <details>
-<summary><strong>More Screenshots (Dark Mode PDF Inversion · 30s Digest &amp; Obsidian Export)</strong></summary>
+<summary><strong>More Screenshots (Bilingual AI Chat · Paper Theme · Dark Mode Inversion · 30s Digest)</strong></summary>
 
 <br>
+
+**Bilingual Split View × Full-Paper AI Companion (KaTeX + `P.x` Source Jump)**
+![Bilingual Split View and PaperChat AI Companion](docs/screenshots/bilingual-ai-chat.png)
+
+**Clean Paper Theme · Smart Margin Cropping &amp; Bottom Floating Dock**
+![Clean Paper Theme · Bilingual Reading](docs/screenshots/bilingual-paper.png)
 
 **Dark Mode (Independent PDF Inversion Toggle) + `G` 0-Token Symbol Glossary**
 ![Dark Mode and Symbol Glossary](docs/screenshots/bilingual-dark.webp)
@@ -88,10 +92,10 @@ Preserves **100% of the original PDF's two-column layout, figures, and equations
 <details>
 <summary><strong>Build from Source &amp; Linux VPS Private Cloud Self-Hosting</strong></summary>
 
-**Requirements**: Python 3.12+ (Windows portable script uses Python 3.13 / `uv`), Node.js 20+.
+**Requirements**: Python 3.13 (matching `>=3.13,<3.14` in `backend/pyproject.toml`; Windows portable script uses `uv`), Node.js 20+.
 
 ```powershell
-# 1. Prepare Windows isolated runtime (on Linux/macOS, create a Python venv in backend/)
+# 1. Prepare Windows isolated runtime (on Linux/macOS, create a Python 3.13 venv in backend/)
 pwsh -File .\desktop\prepare-runtime.ps1
 
 # 2. (Optional) Configure BYOK env vars
@@ -102,7 +106,7 @@ cd frontend; npm ci; npm run build; cd ..
 .\.runtime\venv\Scripts\python.exe -m app.main --port 8765
 ```
 
-**Private Cloud Self-Hosting (Desktop + iPad Sync)**: Reverse-proxy HTTPS to `127.0.0.1:8765` via Nginx/Caddy and set `PAPERLENS_SERVER_PASSWORD` in `backend/.env` to enable a fingerprint-free login gate, `HttpOnly + Secure` HMAC cookies, rate limiting, and CSRF checks.
+**Private Cloud Self-Hosting (Desktop + iPad Sync)**: Reverse-proxy HTTPS to `127.0.0.1:8765` via Nginx/Caddy and set `PAPERLENS_SERVER_PASSWORD` in `backend/.env` to enable a fingerprint-free login gate, `HttpOnly + Secure` HMAC cookies, rate limiting, and CSRF checks. Make sure your reverse proxy forwards `X-Forwarded-For` (e.g. `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` in Nginx) so login brute-force rate limiting accurately tracks each client IP.
 
 </details>
 

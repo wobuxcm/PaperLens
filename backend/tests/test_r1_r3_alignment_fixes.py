@@ -26,22 +26,23 @@ from app.main import create_app
 from app.schemas import ApiConfig, GlossaryTerm, PdfWordItem
 from app.storage.db import DOMAIN_ABBR_SKIP_CLEANUP, PAGE_ALIGNMENT_VERSION, Database
 from app.translator.api_client import align_page_words_via_api
+from app.utils.fonts import register_unicode_font
 
 
 MOCK_SECRET_KEY = "sk-ws-mocktokenvalue00007777"
 
 
 def _make_unicode_pdf(path: Path, lines: list[tuple[float, str]], *, title: str = "") -> Path:
-    """Create a 1-page PDF using a Unicode TrueType font when available so symbols survive extraction."""
+    """Create a 1-page PDF using a cross-platform Unicode font so symbols survive extraction."""
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)
-    font_path = Path("C:/Windows/Fonts/arial.ttf")
-    if font_path.exists():
-        page.insert_font(fontname="utf_body", fontfile=str(font_path))
-        fontname = "utf_body"
-    else:
-        fontname = "helv"
+    fontname = register_unicode_font(
+        page,
+        alias="utf_body",
+        role="sans",
+        required_chars=title + "".join(text for _, text in lines),
+    )
     if title:
         page.insert_textbox(pymupdf.Rect(50, 22, 560, 48), title, fontsize=11, fontname=fontname)
     for y_top, text in lines:

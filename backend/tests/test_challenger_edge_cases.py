@@ -22,6 +22,7 @@ from app.main import create_app
 from app.schemas import ApiConfig
 from app.storage.db import Database
 from app.translator.api_client import align_page_words_via_api
+from app.utils.fonts import register_unicode_font
 
 
 MOCK_SECRET_KEY = "sk-ws-mocktokenvalue00009999"
@@ -31,12 +32,12 @@ def _make_unicode_pdf(path: Path, lines: list[tuple[float, str]]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)
-    font_path = Path("C:/Windows/Fonts/arial.ttf")
-    if font_path.exists():
-        page.insert_font(fontname="utf_body", fontfile=str(font_path))
-        fontname = "utf_body"
-    else:
-        fontname = "helv"
+    fontname = register_unicode_font(
+        page,
+        alias="utf_body",
+        role="sans",
+        required_chars="".join(text for _, text in lines),
+    )
     for y_top, text in lines:
         page.insert_textbox(
             pymupdf.Rect(50, y_top, 560, y_top + 32),

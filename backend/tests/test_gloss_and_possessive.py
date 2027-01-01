@@ -28,22 +28,23 @@ from app.translator.api_client import (
     enrich_words_via_api,
 )
 from app.schemas import ApiConfig
+from app.utils.fonts import register_unicode_font
 
 
 MOCK_SECRET_KEY = "sk-ws-mocktokenvalue00008888"
 
 
 def _make_pdf(path: Path, title: str, body: str) -> Path:
-    """Create a 1-page PDF using Unicode TrueType font when available so curly apostrophes survive extraction."""
+    """Create a 1-page PDF using a cross-platform Unicode font so curly apostrophes survive extraction."""
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)
-    font_path = Path("C:/Windows/Fonts/arial.ttf")
-    if font_path.exists():
-        page.insert_font(fontname="utf_body", fontfile=str(font_path))
-        fontname = "utf_body"
-    else:
-        fontname = "helv"
+    fontname = register_unicode_font(
+        page,
+        alias="utf_body",
+        role="sans",
+        required_chars=title + body,
+    )
     page.insert_textbox(pymupdf.Rect(50, 40, 560, 80), title, fontsize=15, fontname=fontname)
     page.insert_textbox(pymupdf.Rect(50, 110, 560, 320), body, fontsize=10.5, fontname=fontname)
     doc.save(str(path))

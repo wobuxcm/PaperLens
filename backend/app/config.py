@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from dataclasses import dataclass
@@ -11,6 +12,19 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = PROJECT_ROOT / "backend" / ".env"
 DEFAULT_LLM_PROVIDER = "阿里云百炼 (DashScope)"
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True if host refers exclusively to a local loopback interface."""
+    normalized = host.strip().lower()
+    if normalized.startswith("[") and normalized.endswith("]"):
+        normalized = normalized[1:-1]
+    if normalized in {"localhost", "localhost."}:
+        return True
+    try:
+        return ipaddress.ip_address(normalized).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -36,7 +50,7 @@ class Settings:
 
     @property
     def lan_mode(self) -> bool:
-        return self.host == "0.0.0.0"
+        return not is_loopback_host(self.host)
 
     def ensure_directories(self) -> None:
         """Create required runtime directories if missing."""

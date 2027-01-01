@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -19,6 +20,9 @@ _RATE_LIMIT_WINDOW_SECONDS = 600
 _RATE_LIMIT_MAX_FAILURES = 8
 _RATE_LIMIT_MAX_TRACKED_IPS = 4096
 _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_LOCAL_DEV_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}
+_IPV6_HOST_RE = re.compile(r"^\[([^\]]+)\](?::(\d+))?$")
+_HOST_PORT_RE = re.compile(r"^([^:\s/@?#\[\]]+)(?::(\d+))?$")
 _PROTECTED_NON_PAGE_PREFIXES = (
     "/api/",
     "/data/",
@@ -98,13 +102,74 @@ def _request_is_https(request: Request) -> bool:
 
 def _extract_client_ip(request: Request) -> str:
     if on_host(request):
+        forwarded_header = ",".join(request.headers.getlist("x-forwarded-for"))
+        forwarded_parts = [part.strip() for part in forwarded_header.split(",") if part.strip()]
+        if forwarded_parts:
+            return forwarded_parts[-1]
         real_ip = request.headers.get("x-real-ip", "").strip()
         if real_ip:
             return real_ip
-        forwarded_for = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-        if forwarded_for:
-            return forwarded_for
     return request.client.host if request.client else "unknown"
+
+
+def _is_valid_port(port_str: str | None) -> bool:
+    if port_str is None:
+        return True
+    if not port_str.isdigit():
+        return False
+    port = int(port_str)
+    return 1 <= port <= 65535
+
+
+def _is_allowed_local_host_header(host_header: str, request: Request) -> bool:
+    """Validate Host header against loopback names to block DNS rebinding."""
+    cleaned = host_header.strip()
+    if not cleaned:
+        return False
+
+    ipv6_match = _IPV6_HOST_RE.match(cleaned)
+    if ipv6_match:
+        host_part, port_str = ipv6_match.group(1), ipv6_match.group(2)
+        if not _is_valid_port(port_str):
+            return False
+        try:
+            return ipaddress.IPv6Address(host_part).is_loopback
+        except ValueError:
+            return False
+
+    host_match = _HOST_PORT_RE.match(cleaned)
+    if not host_match:
+        return False
+    host_part = host_match.group(1).lower()
+    port_str = host_match.group(2)
+    if not _is_valid_port(port_str):
+        return False
+    if host_part in {"localhost", "127.0.0.1"}:
+        return True
+    # Allow Starlette's in-process TestClient default ("testserver") only when
+    # the synthetic testclient transport is in use, never on real sockets.
+    if host_part == "testserver" and request.client and request.client.host == "testclient":
+        return True
+    return False
+
+
+def configure_local_guard(application: FastAPI) -> None:
+    """Guard default loopback mode against DNS rebinding and cross-origin writes."""
+
+    @application.middleware("http")
+    async def local_guard(request: Request, call_next):
+        host_header = request.headers.get("host", "").strip()
+        if not _is_allowed_local_host_header(host_header, request):
+            return JSONResponse({"detail": "Invalid Host header."}, status_code=403)
+
+        origin = request.headers.get("origin", "").strip().rstrip("/")
+        if origin and request.method in _MUTATING_METHODS:
+            expected_origin = f"{request.url.scheme}://{host_header}".lower()
+            origin_lower = origin.lower()
+            if origin_lower != expected_origin and origin_lower not in _LOCAL_DEV_ORIGINS:
+                return JSONResponse({"detail": "请在 PaperLens 页面内操作。"}, status_code=403)
+
+        return await call_next(request)
 
 
 def configure_server_auth(application: FastAPI, password: str) -> None:

@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pymupdf
 
+from app.utils.fonts import DEFAULT_SAMPLE_REQUIRED_CHARS, register_unicode_fonts
+
 
 SAMPLE_FILENAME = "sample_metalens_paper.pdf"
 SAMPLE_TITLE = "Achromatic Dielectric Metalens for Broadband Near-Infrared Focusing"
@@ -224,18 +226,8 @@ def _render_optical_chart_png(output_path: Path) -> Path:
 
 
 def _register_unicode_fonts(page: pymupdf.Page) -> dict[str, str]:
-    """Register Unicode-capable TrueType fonts on Windows if present, falling back to PDF base fonts."""
-    fonts = {"serif": "tiro", "sans": "helv", "bold": "hebo"}
-    candidates = [
-        ("serif", "utf_serif", Path("C:/Windows/Fonts/times.ttf")),
-        ("sans", "utf_sans", Path("C:/Windows/Fonts/arial.ttf")),
-        ("bold", "utf_bold", Path("C:/Windows/Fonts/arialbd.ttf")),
-    ]
-    for key, alias, path in candidates:
-        if path.exists():
-            page.insert_font(fontname=alias, fontfile=str(path))
-            fonts[key] = alias
-    return fonts
+    """Register Unicode-capable fonts across Windows/Linux/macOS with built-in PyMuPDF fallback."""
+    return register_unicode_fonts(page, required_chars=DEFAULT_SAMPLE_REQUIRED_CHARS)
 
 
 def _insert_block(
@@ -561,7 +553,8 @@ def ensure_sample_pdf(samples_dir: Path, *, force_regenerate: bool = False) -> P
 
         p2.insert_text((page_w / 2 - 4, page_h - 24), "2", fontsize=8.5, fontname=f2["sans"], color=(0.45, 0.48, 0.52))
 
-        doc.save(str(pdf_path))
+        doc.subset_fonts()
+        doc.save(str(pdf_path), garbage=4, deflate=True)
     finally:
         doc.close()
 

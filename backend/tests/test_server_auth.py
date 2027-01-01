@@ -47,9 +47,10 @@ def test_server_auth_blocks_unauthenticated_and_allows_login(tmp_path: Path, mon
     assert "AppLoaded" not in root_resp.text
     assert root_resp.headers.get("x-robots-tag") == "noindex, nofollow"
 
-    # API, docs, and static assets are all locked behind 401
+    # API, data, docs, and static assets are all locked behind 401
     assert client.get("/api/health").status_code == 401
     assert client.get("/api/papers").status_code == 401
+    assert client.get("/data/pdfs/nonexistent.pdf").status_code == 401
     assert client.get("/docs").status_code == 401
     assert client.get("/openapi.json").status_code == 401
     assert client.get("/assets/app.js").status_code == 401
@@ -123,6 +124,125 @@ def test_server_auth_rate_limits_bruteforce(tmp_path: Path, monkeypatch) -> None
         headers={"X-Real-IP": "203.0.113.99", "Accept": "application/json"},
     )
     assert other.status_code == 200
+
+
+def test_server_auth_rate_limit_blocks_spoofed_x_real_ip_and_xff_prefix(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = _make_server_app(
+        tmp_path,
+        "CorrectPass123",
+        monkeypatch,
+        base_url="https://papers.example.com",
+        client_host="127.0.0.1",
+    )
+
+    # Reverse proxy appends the real client IP at the end of X-Forwarded-For.
+    # Rotating spoofed X-Real-IP and spoofed XFF prefixes must not bypass rate limiting.
+    for idx in range(8):
+        resp = client.post(
+            "/_auth/login",
+            json={"password": "wrong"},
+            headers={
+                "X-Real-IP": f"10.0.0.{idx + 1}",
+                "X-Forwarded-For": f"198.51.100.{idx + 1}, 203.0.113.55",
+                "Accept": "application/json",
+            },
+        )
+        assert resp.status_code == 401
+
+    locked = client.post(
+        "/_auth/login",
+        json={"password": "CorrectPass123"},
+        headers={
+            "X-Real-IP": "10.0.0.250",
+            "X-Forwarded-For": "198.51.100.250, 192.0.2.9, 203.0.113.55",
+            "Accept": "application/json",
+        },
+    )
+    assert locked.status_code == 429
+
+    # A different real client IP at the end of XFF is not rate-limited and custom domain works.
+    other = client.post(
+        "/_auth/login",
+        json={"password": "CorrectPass123"},
+        headers={
+            "X-Real-IP": "10.0.0.1",
+            "X-Forwarded-For": "198.51.100.1, 203.0.113.88",
+            "Accept": "application/json",
+        },
+    )
+    assert other.status_code == 200
+    assert client.get("/api/health").status_code == 200
+
+
+def test_server_auth_ignores_proxy_headers_from_non_loopback_peer(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = _make_server_app(
+        tmp_path,
+        "CorrectPass123",
+        monkeypatch,
+        base_url="https://papers.example.com",
+        client_host="198.51.100.77",
+    )
+    for idx in range(8):
+        resp = client.post(
+            "/_auth/login",
+            json={"password": "wrong"},
+            headers={
+                "X-Real-IP": f"203.0.113.{idx + 1}",
+                "X-Forwarded-For": f"203.0.113.{idx + 1}",
+                "Accept": "application/json",
+            },
+        )
+        assert resp.status_code == 401
+
+    locked = client.post(
+        "/_auth/login",
+        json={"password": "CorrectPass123"},
+        headers={
+            "X-Real-IP": "203.0.113.200",
+            "X-Forwarded-For": "203.0.113.200",
+            "Accept": "application/json",
+        },
+    )
+    assert locked.status_code == 429
+
+
+def test_server_auth_rate_limit_handles_multiple_xff_header_lines(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client = _make_server_app(
+        tmp_path,
+        "CorrectPass123",
+        monkeypatch,
+        base_url="https://papers.example.com",
+        client_host="127.0.0.1",
+    )
+
+    for idx in range(8):
+        resp = client.post(
+            "/_auth/login",
+            json={"password": "wrong"},
+            headers=[
+                ("X-Forwarded-For", f"198.51.100.{idx + 1}"),
+                ("X-Forwarded-For", "203.0.113.66"),
+                ("Accept", "application/json"),
+            ],
+        )
+        assert resp.status_code == 401
+
+    locked = client.post(
+        "/_auth/login",
+        json={"password": "CorrectPass123"},
+        headers=[
+            ("X-Forwarded-For", "198.51.100.250"),
+            ("X-Forwarded-For", "203.0.113.66"),
+            ("Accept", "application/json"),
+        ],
+    )
+    assert locked.status_code == 429
 
 
 def test_local_mode_health_enables_local_zotero(tmp_path: Path, monkeypatch) -> None:

@@ -9,9 +9,9 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Web%20%7C%20iPad-6366f1.svg)](#快速开始)
 [![BYOK](https://img.shields.io/badge/AI-BYOK%20OpenAI%20Compatible-10b981.svg)](#2-全论文-agent-ai-伴读paperchat)
 
-100% 保留原版 PDF 双栏版式、插图与公式，默认提供**自然成文双语同步对照**，并内嵌**懂全文、能查全库与文献、看得懂圈选公式**的科研 AI 伴读助手。数据全部留在本地或自有服务器，零订阅绑定，不填 API Key 也能完整使用离线精读。
+读英文论文，不用再在 PDF 和翻译工具之间来回切换：**左栏 100% 保留原版双栏排版与公式，右栏连贯中文同步滚动并双向高亮；看不懂的公式图表框一下就能问 AI，点回答里的页码直接跳回原文。** 数据全留本地或自有服务器，零订阅绑定，不填 API Key 也能完整离线精读。
 
-![原版 PDF 双语对照 × 全论文 AI 伴读](docs/screenshots/bilingual-ai-chat.png)
+![PaperLens 核心研读闭环：双语同步高亮 → 框选公式 → AI KaTeX 推导 → 点击页码回跳原文](docs/screenshots/demo-workflow.gif)
 
 ---
 
@@ -20,9 +20,7 @@
 ### 1. 高保真双语对照
 - **三种双语布局一键切换**：**原版 PDF ⇄ 自然成文中文**（默认，连贯段落排版 + 锚点同步滚动 + 双向点击高亮）、**逐段/逐句硬对齐**（零漂移）、**双 PDF 并排**（可挂载 `pdf2zh` / `BabelDOC` 译文 PDF）；读中文论文时一键切回纯净「原版 PDF」。
 - **优先当前页 SSE 流式翻译**：打开哪页先译哪页，边译边看随时暂停；自动跳过页眉/页脚与参考文献噪音，典型论文节省 **20%–35% Token**（也支持零 API 成本的外部 AI 接力）。
-- **为精读打磨的零遮挡交互**：极简单行顶栏、一键去白边（`C`）、左右栏互换、同步滚动开关、双击原地修订译文，点击任意句在底部浮出毛玻璃操作坞（词注 / 编辑 / 速记 / 问公式）。
-
-![素纸双语对照 + 去白边 + 底部毛玻璃操作坞](docs/screenshots/bilingual-paper.png)
+- **零遮挡精读体验**：极简单行顶栏、一键去白边（`C`）、左右栏互换、同步滚动开关、双击原地修订译文，点击任意句在底部浮出毛玻璃操作坞（词注 / 编辑 / 速记 / 问公式）。
 
 ### 2. 全论文 Agent AI 伴读（PaperChat）
 - **懂整篇论文，主动查全库与外部文献**：默认载入全文上下文（支持百万级上下文环与 `/compact` 压缩），内置 **6 个只读科研工具**，可自主检索你的本地论文库、跨论文精读、查阅历史笔记与对话，并直连 **OpenAlex / arXiv** 查相关文献。
@@ -45,9 +43,15 @@
 ## 更多细节（点击展开）
 
 <details>
-<summary><strong>更多界面预览（暗夜护眼反色 · 30 秒速览卡 &amp; Obsidian 归档）</strong></summary>
+<summary><strong>高清界面截图（双语 AI 伴读 · 素纸对照 · 暗夜反色 · 30 秒速览卡）</strong></summary>
 
 <br>
+
+**原版 PDF 双语对照 × 全论文 AI 伴读（KaTeX 推导 + `P.x` 页码回跳）**
+![原版 PDF 双语对照 × 全论文 AI 伴读](docs/screenshots/bilingual-ai-chat.png)
+
+**素纸双语对照 + 智能去白边 + 底部毛玻璃操作坞**
+![素纸双语对照 + 去白边 + 底部毛玻璃操作坞](docs/screenshots/bilingual-paper.png)
 
 **暗夜护眼（独立 PDF 反色开关）+ `G` 键 0-Token 符号速查抽屉**
 ![暗夜护眼 + 符号速查](docs/screenshots/bilingual-dark.webp)
@@ -88,10 +92,10 @@
 <details>
 <summary><strong>从源码运行、Linux VPS 私有云自托管与打包</strong></summary>
 
-**环境要求**：Python 3.12+（Windows 便携运行时脚本使用 Python 3.13 / `uv`）、Node.js 20+。
+**环境要求**：Python 3.13（匹配 `backend/pyproject.toml` 的 `>=3.13,<3.14`，Windows 便携运行时脚本使用 `uv`）、Node.js 20+。
 
 ```powershell
-# 1. 准备 Windows 隔离运行时（Linux/macOS 直接在 backend/ 创建 venv 安装依赖即可）
+# 1. 准备 Windows 隔离运行时（Linux/macOS 直接在 backend/ 创建 Python 3.13 venv 安装依赖即可）
 pwsh -File .\desktop\prepare-runtime.ps1
 
 # 2.（可选）配置 BYOK 环境变量
@@ -102,7 +106,7 @@ cd frontend; npm ci; npm run build; cd ..
 .\.runtime\venv\Scripts\python.exe -m app.main --port 8765
 ```
 
-**私有云自托管（电脑 + iPad 跨网同步）**：在自有 Linux VPS 上用 Nginx/Caddy 反代 HTTPS 至 `127.0.0.1:8765`，并在 `backend/.env` 中设置 `PAPERLENS_SERVER_PASSWORD`，即可自动启用无指纹登录页、`HttpOnly + Secure` HMAC Cookie、防爆破限速与 CSRF 校验，并自动屏蔽服务端本地磁盘路径接口。
+**私有云自托管（电脑 + iPad 跨网同步）**：在自有 Linux VPS 上用 Nginx/Caddy 反代 HTTPS 至 `127.0.0.1:8765`，并在 `backend/.env` 中设置 `PAPERLENS_SERVER_PASSWORD`，即可自动启用无指纹登录页、`HttpOnly + Secure` HMAC Cookie、防爆破限速与 CSRF 校验，并自动屏蔽服务端本地磁盘路径接口。请确保反向代理正确透传 `X-Forwarded-For`（例如 Nginx 配置 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`），以保障登录防爆破限速按真实客户端 IP 准确生效。
 
 **打包 Windows x64 便携包**（严格白名单，绝不含本地 `data/` 或 `.env`）：
 ```powershell

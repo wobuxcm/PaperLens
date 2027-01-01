@@ -22,7 +22,7 @@ from app.services.ingest import backfill_all_page_sizes
 from app.storage.db import Database
 from app.translator.watcher import TranslationExchangeWatcher
 from app.zotero.importer import FileHashCache
-from app.utils.lan_access import configure_lan, configure_server_auth
+from app.utils.lan_access import configure_lan, configure_local_guard, configure_server_auth
 
 
 def create_app(
@@ -84,6 +84,8 @@ def create_app(
         configure_server_auth(application, server_password)
     elif resolved_settings.lan_mode:
         configure_lan(application)
+    else:
+        configure_local_guard(application)
 
     application.include_router(api_router)
     application.include_router(research_router)
