@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def release_files():
     core = [
         "PaperLens.exe", "启动看论文工具.bat", "启动看论文工具-iPad局域网版.bat", "start_paper_lens.ps1",
-        "README.md", "LICENSE", "使用说明.md", ".gitignore",
+        "README.md", "README.en.md", "LICENSE", "使用说明.md", ".gitignore",
         "backend/.env.example", "backend/desktop_server.py", "backend/pyproject.toml", "backend/uv.lock", "backend/.python-version",
         "desktop/PaperLens.cs", "desktop/WindowsOcr.cs", "desktop/build.ps1", "desktop/build-ocr.ps1",
         "desktop/prepare-runtime.ps1", "desktop/package.py", "desktop/bin/WindowsOcr.exe",

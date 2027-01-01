@@ -2,6 +2,8 @@
 
 **原版 PDF 双语对照 × 全论文 Agent AI 伴读工作台**
 
+**简体中文** | [English](README.en.md)
+
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Platform: Windows | Web | iPad](https://img.shields.io/badge/Platform-Windows%20%7C%20Web%20%7C%20iPad-0ea5e9.svg)](#快速开始)
 [![BYOK: OpenAI Compatible](https://img.shields.io/badge/AI-BYOK%20OpenAI%20Compatible-10b981.svg)](#二不止是聊天框全论文-agent-ai-伴读体系)
@@ -91,20 +93,20 @@ AI 默认载入当前论文全文上下文（超长论文自动按摘要、当�
 
 ## 四、界面预览
 
-### 1. 素纸学术风 · 双语对照 + 智能去白边 + 降噪折叠
-左侧保留原版 PDF 完整图表与公式，右侧呈现中文译文；支持一键去白边（`C`）、自动折叠页眉/页脚与参考文献噪音，并具备锚点同步滚动与双向点击联动高亮。
+### 1. 原版 PDF 双语对照 × 全论文 AI 伴读（PaperChat）
+左侧原版 PDF 保留完整双栏公式与图表，中间呈现自然成文中文双语对照，右侧打开全论文 AI 伴读窗口：内置 KaTeX 公式推导、思考强度调节、可点击 `P.1` / `P.2` 原文页码回跳、百万级上下文环与语音输入。
 
-![素纸学术风 · 双语对照 + 智能去白边 + 降噪折叠](docs/screenshots/bilingual-paper.webp)
+![原版 PDF 双语对照 × 全论文 AI 伴读](docs/screenshots/bilingual-ai-chat.png)
 
-### 2. 暗夜护眼 · PDF 柔和反色 + 0-Token 符号速查抽屉
+### 2. 素纸学术风 · 自然成文双语对照 + 智能去白边 + 底部毛玻璃操作坞
+极简单行顶栏释放阅读视野；点击任意句触发双向高亮并在底部浮现毛玻璃操作坞（词注 / 原地编辑 / 速记 / 问公式），平时完全隐藏零遮挡。
+
+![素纸学术风 · 双语对照 + 智能去白边 + 底部毛玻璃操作坞](docs/screenshots/bilingual-paper.png)
+
+### 3. 暗夜护眼 · PDF 柔和反色 + 0-Token 符号速查抽屉
 低眩光暗夜主题自带独立「PDF 护眼反色」开关（查看彩色光谱或显微图时可随时还原原色）；按 `G` 秒开 0-Token 符号与缩写速查抽屉，直达首次定义句。
 
 ![暗夜护眼 · PDF 柔和反色 + 0-Token 符号速查抽屉](docs/screenshots/bilingual-dark.webp)
-
-### 3. 一键沉浸阅读 · 满屏画布 + 顶部悬停浮出工具栏
-按 `F` 自动收起侧栏与顶栏释放全部阅读视野，鼠标移至顶部浮出工具栏，按 `Esc` 随时退出。
-
-![一键沉浸阅读 · 满屏画布 + 顶部悬停浮出工具栏](docs/screenshots/zen-mode.webp)
 
 ### 4. 30 秒结构化速览卡 + 原文锚点直达 + Obsidian 精读归档
 本地提取五维结构化速览与一句话总结，每条要点带可校验的 `P.x · Sxxx` 跳转锚点，并支持一键导出完整的 Obsidian Markdown 精读归档。
