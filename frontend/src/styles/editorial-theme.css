@@ -2545,6 +2545,18 @@ html[data-theme='dark'] .pl-backdrop.modal-backdrop {
   box-shadow: 0 0 0 2px var(--teal-ring);
 }
 
+.pl-dialog .pl-searchbox input,
+.pl-dialog .pl-searchbox input:focus,
+.pl-dialog .pl-searchbox input:focus-visible,
+.pl-library-filters .pl-filter-line input,
+.pl-library-filters .pl-filter-line input:focus,
+.pl-library-filters .pl-filter-line input:focus-visible {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+}
+
 .pl-small,
 .pl-secondary,
 .pl-tagset button,

@@ -116,7 +116,8 @@
 .pl-dialog .pl-searchbox,.pl-filter-line label { display:flex; align-items:center; flex:1; min-width:0; gap:7px;
   padding:0 9px; border:1px solid var(--border-strong); color:var(--ink-muted); background:white; border-radius:8px; }
 .pl-dialog .pl-searchbox input,.pl-filter-line input { flex:1; min-width:0; font-size:13px; padding:8px 0; outline:none; border:none; background:transparent; box-shadow:none; }
-.pl-searchbox input:focus-visible { outline:none; }
+.pl-dialog .pl-searchbox input:focus,.pl-dialog .pl-searchbox input:focus-visible,
+.pl-library-filters .pl-filter-line input:focus,.pl-library-filters .pl-filter-line input:focus-visible { outline:none; border:none; box-shadow:none; background:transparent; }
 .pl-vocab-top { padding-block:14px; gap:12px; border-bottom:1px solid var(--border-hairline); }
 .pl-words { min-height:185px; padding-block:0; }
 .pl-word { padding:14px 0 16px; border-bottom:1px solid var(--border-subtle); }
